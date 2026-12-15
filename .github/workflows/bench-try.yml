@@ -13,5 +13,24 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version: 1.4.3 }
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: time bun bench/resident.mjs --messages 1000 --branches 3 --turns 50 --paced 5 --idle 10
+      - run: |
+          cat > probe.mjs <<'X'
+          import { ContextManager, PassthroughStrategy } from '@animalabs/context-manager';
+          import { statSync } from 'node:fs';
+          const path = process.env.RUNNER_TEMP + '/probe-store';
+          const cm = await ContextManager.open({ path, namespace: 'agents/agent', strategy: new PassthroughStrategy() });
+          const s = cm.getStore();
+          const size = (w) => { s.sync(); console.log(w, statSync(path + '/state-indexes.bin').size, statSync(path + '/state.bin').size); };
+          for (let i = 0; i < 2000; i++) cm.addMessage(i % 2 ? 'agent' : 'user', [{ type: 'text', text: 'x'.repeat(300) }], { external: { channelId: 'c' + (i % 12), messageId: 'm' + i } });
+          size('2000 messages');
+          const child = await cm.derive({ branch: 'a', strategy: new PassthroughStrategy() }); size('derived');
+          child.addMessage('user', [{ type: 'text', text: 'hi' }]); size('child wrote');
+          child.close(); size('child closed');
+          s.createBranch('b', 'main'); size('createBranch');
+          await cm.switchBranch('b'); size('switched'); cm.addMessage('user', [{ type: 'text', text: 'hi' }]); size('wrote on b');
+          await cm.switchBranch('main'); size('back');
+          const v = await ContextManager.open({ store: s.view('b'), namespace: 'agents/agent', strategy: new PassthroughStrategy() }); size('opened a view of b');
+          X
+          cp probe.mjs bench/probe.mjs; bun bench/probe.mjs
       - run: time bun bench/resident.mjs --messages 5000 --turns 200 --paced 20 --idle 30
+      - run: time bun bench/resident.mjs --json
