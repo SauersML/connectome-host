@@ -4,7 +4,15 @@ permissions: { contents: read }
 jobs:
   bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { builds: locked, args: '--messages 5000' }
+          - { builds: main, args: '--messages 5000' }
+          - { builds: main, args: '--messages 10000' }
+          - { builds: main, args: '--messages 20000' }
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { persist-credentials: false }
@@ -13,6 +21,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version: 1.4.3 }
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - if: matrix.builds == 'main'
+        run: bench/use.sh chronicle@main context-manager@main agent-framework@main membrane@main
       - run: |
           cat > probe.mjs <<'X'
           import { ContextManager, PassthroughStrategy } from '@animalabs/context-manager';
@@ -32,5 +42,4 @@ jobs:
           const v = await ContextManager.open({ store: s.view('b'), namespace: 'agents/agent', strategy: new PassthroughStrategy() }); size('opened a view of b');
           X
           cp probe.mjs bench/probe.mjs; bun bench/probe.mjs
-      - run: time bun bench/resident.mjs --messages 5000 --turns 200 --paced 20 --idle 30
-      - run: time bun bench/resident.mjs --json
+      - run: time bun bench/resident.mjs --json ${{ matrix.args }}
