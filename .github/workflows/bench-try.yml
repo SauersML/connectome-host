@@ -1,18 +1,13 @@
+# Compares two sets of builds on one made store, A B A B, on one machine. Push a branch named bench/<anything> whose last
+# commit's subject says what to compare:  A vs B [at MESSAGES]   e.g. "main vs chronicle@pr/96"  "released vs main at 20000"
+# released = this checkout's lockfile; main = current main of all four packages; anything else = main plus those builds.
 name: bench-try
-on: { push: { branches: [bench-ci-try] } }
+on: { push: { branches: ['bench/**'] } }
 permissions: { contents: read }
 jobs:
   bench:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { builds: locked, args: '--messages 5000' }
-          - { builds: main, args: '--messages 5000' }
-          - { builds: main, args: '--messages 10000' }
-          - { builds: main, args: '--messages 20000' }
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { persist-credentials: false }
@@ -21,25 +16,25 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version: 1.4.3 }
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - if: matrix.builds == 'main'
-        run: bench/use.sh chronicle@main context-manager@main agent-framework@main membrane@main
-      - run: |
-          cat > probe.mjs <<'X'
-          import { ContextManager, PassthroughStrategy } from '@animalabs/context-manager';
-          import { statSync } from 'node:fs';
-          const path = process.env.RUNNER_TEMP + '/probe-store';
-          const cm = await ContextManager.open({ path, namespace: 'agents/agent', strategy: new PassthroughStrategy() });
-          const s = cm.getStore();
-          const size = (w) => { s.sync(); console.log(w, statSync(path + '/state-indexes.bin').size, statSync(path + '/state.bin').size); };
-          for (let i = 0; i < 2000; i++) cm.addMessage(i % 2 ? 'agent' : 'user', [{ type: 'text', text: 'x'.repeat(300) }], { external: { channelId: 'c' + (i % 12), messageId: 'm' + i } });
-          size('2000 messages');
-          const child = await cm.derive({ branch: 'a', strategy: new PassthroughStrategy() }); size('derived');
-          child.addMessage('user', [{ type: 'text', text: 'hi' }]); size('child wrote');
-          child.close(); size('child closed');
-          s.createBranch('b', 'main'); size('createBranch');
-          await cm.switchBranch('b'); size('switched'); cm.addMessage('user', [{ type: 'text', text: 'hi' }]); size('wrote on b');
-          await cm.switchBranch('main'); size('back');
-          const v = await ContextManager.open({ store: s.view('b'), namespace: 'agents/agent', strategy: new PassthroughStrategy() }); size('opened a view of b');
-          X
-          cp probe.mjs bench/probe.mjs; bun bench/probe.mjs
-      - run: time bun bench/resident.mjs --json ${{ matrix.args }}
+      - name: Compare
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          subject=$(head -n1 <<<"$MESSAGE"); size=5000
+          case $subject in *' at '*) size=${subject##* at } subject=${subject% at *} ;; esac
+          [[ $size =~ ^[0-9]+$ && $subject == *' vs '* ]] || { echo "subject: A vs B [at MESSAGES]"; exit 1; }
+          main='chronicle@main context-manager@main agent-framework@main membrane@main'
+          for side in A B; do
+            if [ $side = A ]; then spec=${subject%% vs *}; else spec=${subject#* vs }; fi
+            cp -a . "$RUNNER_TEMP/$side"
+            case $spec in released) set -- ;; main) set -- $main ;; *) set -- $main $spec ;; esac
+            { echo "$side = $spec"; [ $# = 0 ] || "$RUNNER_TEMP/$side/bench/use.sh" "$@"; } | tee -a summary
+          done
+          store=$RUNNER_TEMP/store
+          bun "$RUNNER_TEMP/A/bench/resident.mjs" --make "$store" --messages "$size"
+          for round in 1 2; do for side in A B; do
+            echo "== $side, round $round, $size messages" | tee -a summary
+            bun "$RUNNER_TEMP/$side/bench/resident.mjs" --store "$store" | tee -a summary
+          done; done
+          { echo '```'; cat summary; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
