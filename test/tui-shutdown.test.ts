@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -38,7 +38,7 @@ async function spawnChild(mode: string, control: string): Promise<{ stdout: stri
   try {
     const { code, signal } = await closed;
     const logPath = join(dir, 'tui-error.log');
-    return { stdout, code, signal, stderr, log: existsSync(logPath) ? readFileSync(logPath, 'utf8') : '' };
+    return { stdout, code, signal, stderr, log: existsSync(logPath) && statSync(logPath).isFile() ? readFileSync(logPath, 'utf8') : '' };
   } finally {
     clearTimeout(timer);
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
@@ -103,6 +103,12 @@ for (const [control, line] of [
     expect({ code, signal }).toEqual({ code: 0, signal: null });
   }, 60_000);
 }
+
+test.skipIf(!existsSync('/dev/full'))("a TUI whose log can't be written, as on a full disk, runs on until it is quit", async () => {
+  const { receipt, code, signal } = await runChild('healthy', 'full-disk');
+  expect(receipt).toEqual({ ...STOPPED_ONCE, status: 'fulfilled', originalError: false });
+  expect({ code, signal }).toEqual({ code: 0, signal: null });
+}, 60_000);
 
 test('a terminal error once the stop has settled, after the log has ended, is swallowed and writes nothing', async () => {
   const { receipt, code, signal, log } = await runChild('healthy', 'late-error');

@@ -351,6 +351,8 @@ export async function runTui(app: AppContext): Promise<void> {
   mkdirSync(logDir, { recursive: true });
   const logPath = `${logDir}/tui-error.log`;
   const logStream = createWriteStream(logPath, { flags: 'a' });
+  // Unheard, a write that fails, as on a full disk, would end the TUI. Its lines are dropped: stderr is this log.
+  logStream.on('error', () => {});
   logStream.write(`\n${sessionMarker(new Date())}\n`);
   for (const warning of takeRecipeWarnings()) logStream.write(`warning: ${warning}\n`);
   const origStderrWrite = process.stderr.write.bind(process.stderr);

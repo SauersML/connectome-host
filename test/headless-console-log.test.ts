@@ -1,7 +1,7 @@
 import { SESSION_MARKER } from '../src/session-marker.js';
 import { test, expect } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, realpathSync, existsSync, readFileSync, rmSync, openSync, ftruncateSync, closeSync, statSync, readSync, appendFileSync, renameSync, writeFileSync, mkdirSync, rmdirSync, copyFileSync, truncateSync } from 'node:fs';
+import { mkdtempSync, realpathSync, existsSync, readFileSync, rmSync, openSync, ftruncateSync, closeSync, statSync, readSync, appendFileSync, renameSync, writeFileSync, mkdirSync, rmdirSync, copyFileSync, truncateSync, symlinkSync, unlinkSync } from 'node:fs';
 import { HEADLESS_LOG_MAX_BYTES } from '../src/headless.js';
 import { type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -378,6 +378,28 @@ test("a start whose headless.log can't be opened runs with its lines on stderr, 
     const inLog = pulseNumbers(log);
     expect(inLog[0]).toBeGreaterThan(fixedAt - 1200);
     expect(inLog[0]).toBeLessThanOrEqual(fixedAt + 1200);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 25000);
+
+// /dev/full opens, and fails each write with ENOSPC, as a file on a full disk does.
+test.skipIf(!existsSync('/dev/full'))("a host whose headless.log can't be written, as on a full disk, runs on with its lines on stderr, and is back in the file within a MiB once it can", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-console-')));
+  try {
+    symlinkSync('/dev/full', join(dir, 'headless.log'));
+    let fixedAt = 0;
+    const { code, stderr, log } = await runChild(dir, { PULSE: '100' }, async (socket) => {
+      fixedAt = await pulsesPast(dir, 100);
+      unlinkSync(join(dir, 'headless.log'));
+      await pulsesPast(dir, fixedAt + 1500);
+      shutdown(socket);
+    });
+    expect(code).toBe(0);
+    expect(stderr.match(/\[host\] headless\.log couldn't be written \(/g)).toHaveLength(1);
+    expect(stderr.split('[probe] pulse 50 ').length - 1).toBe(1);
+    expect(log).toMatch(/headless\.log is open from here; the \d+ bytes of lines before this went to stderr/);
+    expect(pulseNumbers(log)[0]).toBeLessThanOrEqual(fixedAt + 1200);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

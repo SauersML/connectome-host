@@ -1,4 +1,5 @@
 import { mock } from 'bun:test';
+import { symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import * as core from '@opentui/core';
 import { createTestRenderer } from '@opentui/core/testing';
@@ -144,6 +145,8 @@ async function afterSwitch(status: string, error?: unknown): Promise<void> {
   await finish(status, error);
 }
 
+// /dev/full opens, and fails each write with ENOSPC, as a file on a full disk does.
+if (control === 'full-disk') symlinkSync('/dev/full', join(process.env.DATA_DIR!, 'tui-error.log'));
 const watchdog = setTimeout(() => { void finish('timed-out'); }, 30_000);
 void runTui(app as unknown as Parameters<typeof runTui>[0]).then(
   () => {
@@ -163,7 +166,7 @@ void runTui(app as unknown as Parameters<typeof runTui>[0]).then(
 await initialized;
 if (control === 'ctrl-c') {
   mockInput.pressCtrlC();
-} else if (control === 'quit' || control === 'detach-throws' || control === 'linger' || control === 'late-error') {
+} else if (control === 'quit' || control === 'full-disk' || control === 'detach-throws' || control === 'linger' || control === 'late-error') {
   await mockInput.typeText('/quit');
   mockInput.pressEnter();
 } else if (control === 'stdout-error' || control === 'stdin-error') {

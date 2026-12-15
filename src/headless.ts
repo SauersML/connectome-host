@@ -160,6 +160,8 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
       // Given an fd, Bun leaves the stream's path unset; set it, so what reads
       // a stream's path (the shutdown fixtures among them) sees the log's.
       if (stream.path === undefined) Object.defineProperty(stream, 'path', { value: logPath, configurable: true });
+      // Unheard, a write that fails, as on a full disk, would end the host.
+      stream.on('error', (err) => { if (stream === logStream) runWithoutLog(`couldn't be written (${err.message})`); });
       return { stream, fd };
     } catch (err) {
       return err instanceof Error ? err : new Error(String(err));
@@ -275,11 +277,17 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
       : `headless.log is open from here; the ${before} bytes of lines before this went to stderr`;
     put(`[${new Date().toISOString()}] ${notice}\n`);
   };
-  const first = openLog();
-  if (first instanceof Error) {
-    toStderr(`[host] headless.log couldn't be opened (${first.message}); the host runs with its log lines on stderr and tries the file again every ${RETRY_STEP} bytes\n`);
+  const runWithoutLog = (why: string): void => {
+    logStream = activeLog = null;
+    logFd = -1;
+    logBytes = 0;
     reopen = { cause: 'unopened', crossedAt: 0, said: true };
     retryAt = RETRY_STEP;
+    toStderr(`[host] headless.log ${why}; the host runs with its log lines on stderr and tries the file again every ${RETRY_STEP} bytes\n`);
+  };
+  const first = openLog();
+  if (first instanceof Error) {
+    runWithoutLog(`couldn't be opened (${first.message})`);
   } else {
     logStream = first.stream;
     logFd = first.fd;
