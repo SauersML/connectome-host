@@ -1,44 +1,51 @@
 diff --git a/changelog.d/wake-turn-cut-by-stop.fixed.md b/changelog.d/wake-turn-cut-by-stop.fixed.md
 new file mode 100644
-index 00000000..4aed0f5b
+index 00000000..492780a6
 --- /dev/null
 +++ b/changelog.d/wake-turn-cut-by-stop.fixed.md
-@@ -0,0 +1,9 @@
-+- A resident whose turn an ordinary stop cuts off is woken once after the next
-+  start, in the channel it was speaking in, and told when the host stopped. That
-+  covers a turn that was running, one still being assembled, and one held for a
-+  retry. Before, the message it was answering stayed unanswered until something
-+  else woke it. Every `stop()` counts, so a host stopped to end a turn takes that
-+  turn up again at its next start; `quiesce({ abandon: true })` before the stop
-+  ends it for good. After a crash nobody is woken for it, and a turn started by
-+  that wake isn't started again if it is cut off too, except once if nothing of
-+  it had been sent.
+@@ -0,0 +1,8 @@
++- A resident whose turn an ordinary stop cuts off is woken after the next start,
++  in the channel it was speaking in, and told when the host stopped. That covers
++  a turn that was running, one still being assembled, and one held for a retry.
++  If the turn it is woken for is cut off by a stop too, it is woken once more,
++  and not a third time. Before, the message it was answering stayed unanswered
++  until something else woke it. Every `stop()` counts, so a host stopped to end a
++  turn takes that turn up again at its next start; `quiesce({ abandon: true })`
++  before the stop ends it for good. After a crash nobody is woken for it.
 diff --git a/src/framework.ts b/src/framework.ts
-index 80f1622a..b117d1a0 100644
+index 80f1622a..572909e1 100644
 --- a/src/framework.ts
 +++ b/src/framework.ts
-@@ -1472,6 +1472,9 @@ function isTransientFailure(error: Error): boolean {
+@@ -1472,6 +1472,10 @@ function isTransientFailure(error: Error): boolean {
    return error.type === 'server' || error.type === 'network' || error.type === 'timeout' || error.type === 'rate_limit';
  }
  
-+/** A turn stop() cut off, as `framework/state` keeps it: the wake the next start gives, `timestamp` being the stop's. */
-+type StoppedTurn = Pick<InferenceRequest, 'timestamp'> & Partial<InferenceRequest> & { again?: true };
++/** A turn stop() cut off, as `framework/state` keeps it: the wake the next start gives, `timestamp` being the
++ *  stop's, `number` how many turns in a row were cut off so, and `told` when its agent has read of it. */
++type StoppedTurn = Partial<InferenceRequest> & { timestamp: number; number: number; told?: true };
 +
  function gotPartway(routing: TurnRouting): boolean {
    return routing.roundsRan === true || (routing.unflushedRounds ?? 0) > 0;
  }
-@@ -5009,6 +5012,10 @@ export class AgentFramework {
+@@ -1710,6 +1714,8 @@ interface TurnRouting {
+   triggerRows?: string[];
+   roundsRan?: true;
+   unflushedRounds?: number;
++  /** The turn was woken for one a stop() cut off: that note's number (StoppedTurn). */
++  takenUp?: number;
+   unpostedSpeech?: true;
+   /** A flushed round's words stayed private (privateRoundBlocks): the notice says so, when there is one. */
+   privateSpeechKept?: true;
+@@ -5009,6 +5015,8 @@ export class AgentFramework {
    private turnRearmMs: readonly number[] = DEFAULT_TURN_REARM_MS;
    private turnRearms: Map<string, number> = new Map();
    private rearmDeadlineCuts: Set<string> = new Set();
 +  /** The turns the last stop() cut off, by agent, until its next turn begins (tellOfStoppedTurn). */
 +  private stoppedTurns: Map<string, StoppedTurn> = new Map();
-+  /** The ones their agents were told of, until a turn of theirs completes. */
-+  private toldOfStop: Map<string, StoppedTurn> = new Map();
    private statedWaitRuns: Map<string, StatedWaitRun> = new Map();
    /** N consecutive failed inferences ⇒ the agent is treated as hard-down and
     *  escalated loudly to stderr. */
-@@ -6405,6 +6412,7 @@ export class AgentFramework {
+@@ -6405,6 +6413,7 @@ export class AgentFramework {
      // live context heard removed (retractAbsentRows): an offline recovery's
      // suppressions, made with the host stopped through one agent's context.
      const unreadAtBoot = new Set([...framework.wakeForUnpresentedTuneOutRows(), ...framework.wakeForUnpresentedMail()]);
@@ -46,20 +53,20 @@ index 80f1622a..b117d1a0 100644
      framework.bootFreeze = false;
      framework.presentation?.repairAndRest({ restExcept: unreadAtBoot });
      framework.presentation?.retractAbsentRows();
-@@ -6559,8 +6567,10 @@ export class AgentFramework {
+@@ -6559,8 +6568,10 @@ export class AgentFramework {
     * as on a process restart: an agent's sleep and its wake, a self-wake, the
     * inference requests still queued (a budget restart, a heartbeat's wake, a
     * nudge), a re-armed turn's wait and count, and the redo stack. #627 is
 -   * about keeping a sleep and a self-wake across a restart. To pause and
 -   * resume one framework in place, use quiesce() and resume().
 +   * about keeping a sleep and a self-wake across a restart. A resident whose
-+   * turn stop() cut off, running or held for a retry, is woken once
++   * turn stop() cut off, running or held for a retry, is woken for it
 +   * (wakeForStoppedTurns); after a crash nobody is. To pause and resume one
 +   * framework in place, use quiesce() and resume().
     */
    start(): void {
      // Before the running check: stop() claims its attempt before it clears
-@@ -6863,6 +6873,8 @@ export class AgentFramework {
+@@ -6863,6 +6874,8 @@ export class AgentFramework {
      // framework must not keep up to the whole ledger budget referenced.
      this.toolImageLedgers.clear();
  
@@ -68,39 +75,35 @@ index 80f1622a..b117d1a0 100644
      // A turn whose continuation is still on its way ends with the stop, as
      // a turn's start a stop reaches does: the continuation never starts.
      // Before the holds and the parks go, so the
-@@ -11613,6 +11625,80 @@ export class AgentFramework {
+@@ -11613,6 +11626,76 @@ export class AgentFramework {
      return unread;
    }
  
 +  /**
 +   * stop() cuts this resident's turn off: note it, with the channel it was
-+   * speaking in, for the next start to wake it. Not a turn since it was last
-+   * told of one with none completed: an agent that stops its host in the turn
-+   * it was woken for would otherwise be woken to do it again. A turn nothing
-+   * was sent for did no such thing, so it's taken up once more; only once,
-+   * since assembling it may be what gets the host stopped.
++   * speaking in, for the next start to wake it. Not the third in a row, or an
++   * agent that stops its host in each such turn would never end, and neither
++   * would a host that is stopped for what the turn does to it.
 +   */
 +  private noteStoppedTurn(agentName: string, routing: TurnRouting): void {
-+    if (!this.registry.untargetedRecipients().includes(agentName)) return;
-+    const told = this.toldOfStop.get(agentName);
-+    const state = this.agents.get(agentName)?.state;
-+    if (told && (told.again || gotPartway(routing) || (state && 'stream' in state && state.stream))) return;
++    const number = (routing.takenUp ?? 0) + 1;
++    if (number > 2 || !this.registry.untargetedRecipients().includes(agentName)) return;
 +    const channel = routing.locked ? routing.triggerChannel : routing.locus ?? routing.triggerChannel;
 +    this.writeStoppedTurn(agentName, {
 +      timestamp: Date.now(),
-+      ...(told ? { again: true } : {}),
++      number,
++      ...(routing.takenUp && !gotPartway(routing) ? { told: true } : {}),
 +      ...(channel ? { channelId: channel.channelId, channelServerId: channel.serverId, addressed: true } : {}),
 +      ...this.heartbeatTurnMark(routing),
 +    });
 +  }
 +
-+  /** Keep `turn` as the agent's note in `framework/state`, or remove the one it has. */
-+  private writeStoppedTurn(agentName: string, turn: StoppedTurn | undefined): void {
++  /** Keep `turn` as the agent's note in `framework/state`, or with none remove the one it has. */
++  private writeStoppedTurn(agentName: string, turn?: StoppedTurn): void {
 +    try {
 +      const data = this.store.getStateJson(FRAMEWORK_STATE_ID) ?? {};
 +      if (!isPlainRecord(data)) throw new Error(`${FRAMEWORK_STATE_ID} isn't a record (${shapeOf(data)})`);
-+      const { [agentName]: noted, ...others } = (data.stoppedTurns ?? {}) as Record<string, StoppedTurn>;
-+      if (!noted && !turn) return;
++      const { [agentName]: _noted, ...others } = (data.stoppedTurns ?? {}) as Record<string, StoppedTurn>;
 +      this.store.setStateJson(FRAMEWORK_STATE_ID, { ...data, stoppedTurns: turn ? { ...others, [agentName]: turn } : others });
 +    } catch (error) {
 +      console.error(`[wake] ${agentName}: the note of a turn that a stop cut off couldn't be ${turn ? 'written, so the next start doesn\'t wake it' : 'removed'}:`, error);
@@ -114,7 +117,8 @@ index 80f1622a..b117d1a0 100644
 +      for (const [agentName, turn] of Object.entries(data?.stoppedTurns ?? {})) {
 +        if (!this.agents.has(agentName)) continue;
 +        this.stoppedTurns.set(agentName, turn);
-+        this.pendingRequests.push({ ...turn, agentName, reason: 'host-stopped', source: 'framework', timestamp: Date.now() });
++        const { number: _number, told: _told, ...wake } = turn;
++        this.pendingRequests.push({ ...wake, agentName, reason: 'host-stopped', source: 'framework', timestamp: Date.now() });
 +      }
 +    } catch (error) {
 +      console.error('[wake] the turns the last stop cut off could not be read, so none is woken for:', error);
@@ -127,15 +131,14 @@ index 80f1622a..b117d1a0 100644
 +   * the process down isn't tried again. A turn that begins as the host stops
 +   * leaves the note to the next start.
 +   */
-+  private tellOfStoppedTurn(agent: Agent): void {
++  private tellOfStoppedTurn(agent: Agent, routing: TurnRouting): void {
 +    const turn = this.stoppedTurns?.get(agent.name);
 +    if (!turn || this.providerAdmissionClosed) return;
 +    this.stoppedTurns.delete(agent.name);
-+    this.toldOfStop.set(agent.name, turn);
-+    this.writeStoppedTurn(agent.name, undefined);
++    routing.takenUp = turn.number;
++    this.writeStoppedTurn(agent.name);
 +    try {
-+      if (turn.again) return void this.store.sync();
-+      storeOwnRow(agent, 'user', [{
++      if (!turn.told) storeOwnRow(agent, 'user', [{
 +        type: 'text',
 +        text: `[${NOTICE_TAG.turnInterrupted}] The host stopped at ${new Date(turn.timestamp).toISOString()}, before your last turn was finished, ` +
 +          'and has started again. Check what was still open, and go on from it.',
@@ -149,44 +152,32 @@ index 80f1622a..b117d1a0 100644
    /**
     * Write the deferred-write record the importer read once it is done:
     * empty, or holding the writes it left for the next boot, in their order.
-@@ -29394,6 +29480,7 @@ export class AgentFramework {
+@@ -29394,6 +29477,7 @@ export class AgentFramework {
        // Name any held drafts no notice reached (a crash, an aborted turn),
        // privately, before this turn's compile.
        if (attempt === 0) this.noticeUnnoticedDrafts(agent);
-+      if (attempt === 0) this.tellOfStoppedTurn(agent);
++      if (attempt === 0) this.tellOfStoppedTurn(agent, routing);
        const previousLogicalToolState = this.logicalTurnToolCalls.get(agent);
        if (attempt === 0) {
          // A true new turn gets a fresh generation and count.
-@@ -37286,6 +37373,11 @@ export class AgentFramework {
-         this.exhaustionRewinds.set(name, 0);
-       }
-       if (name) this.turnRearms?.delete(name);
-+      if (name && this.toldOfStop) {
-+        this.toldOfStop.delete(name);
-+        // Its turn was finished after all as the host stopped, or a rollback brought the note back.
-+        this.writeStoppedTurn(name, undefined);
-+      }
-     }
-     if (event.type === 'inference:completed' || event.type === 'inference:exhausted' || event.type === 'inference:aborted') {
-       this.endStatedWaitRun(event.agentName as string);
 diff --git a/test/wake-turn-cut-by-stop.test.ts b/test/wake-turn-cut-by-stop.test.ts
 new file mode 100644
-index 00000000..fa0d226a
+index 00000000..94235996
 --- /dev/null
 +++ b/test/wake-turn-cut-by-stop.test.ts
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,375 @@
 +/**
-+ * A turn that stop() cuts off. The next start wakes its resident once, in the
-+ * channel it was speaking in, and tells it that the host stopped. A crash
-+ * leaves no note, so a turn that takes the process down isn't tried again,
-+ * and neither is a turn cut off after that wake.
++ * A turn that stop() cuts off. The next start wakes its resident, in the
++ * channel it was speaking in, and tells it when the host stopped; once more if
++ * that turn is cut off too, and not a third time. A crash leaves no note, so
++ * a turn that takes the process down isn't tried again.
 + */
 +import { describe, it } from 'node:test';
 +import assert from 'node:assert/strict';
 +import { appendFileSync, cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 +import { tmpdir } from 'node:os';
 +import { join } from 'node:path';
-+import type { ContentBlock, NormalizedResponse } from '@animalabs/membrane';
++import { MembraneError, type ContentBlock, type NormalizedResponse } from '@animalabs/membrane';
 +import type { ProcessEvent, ToolCall, ToolDefinition, ToolResult } from '../src/index.js';
 +import { AgentFramework } from '../src/index.js';
 +import { createMockResponse, MockMembrane } from './helpers/mock-membrane.js';
@@ -238,7 +229,7 @@ index 00000000..fa0d226a
 +  private readonly commands = join(this.dir, 'commands.txt');
 +
 +  /** A host on `store`, whose provider answers with `responses`; with a connector when `connected`. */
-+  async boot(responses: NormalizedResponse[], { store = 'store', connected = false, provider = new MockMembrane() } = {}): Promise<Host> {
++  async boot(responses: NormalizedResponse[], { store = 'store', connected = false, provider = new MockMembrane(), hold = false } = {}): Promise<Host> {
 +    for (const response of responses) provider.pushResponse(response);
 +    const tools = new Tools();
 +    writeFileSync(this.commands, '');
@@ -248,7 +239,7 @@ index 00000000..fa0d226a
 +      agents: ['assistant', 'neighbour'].map((name) => ({ name, model: 'test-model', systemPrompt: `You are ${name}.` })),
 +      modules: [tools],
 +      syncIntervalMs: 0,
-+      providerHold: () => ({ holdMs: 60_000, reason: 'spent' }),
++      ...(hold ? { providerHold: () => ({ holdMs: 60_000, reason: 'spent' }) } : {}),
 +      ...(connected ? { mcplServers: [{
 +        id: 'chat', command: process.execPath, args: [join(import.meta.dirname, 'fixtures', 'wake-locus-mcpl-server.mjs')],
 +        env: { STATUS_PATH: this.status, COMMAND_PATH: this.commands },
@@ -291,6 +282,33 @@ index 00000000..fa0d226a
 +    await host.framework.runUntilIdle();
 +    await host.framework.stop();
 +    return host.requests();
++  }
++
++  /** A start whose agent is stopped in its first turn, while a tool runs. */
++  async stoppedInTurn(): Promise<void> {
++    const host = await this.boot([waitCall('again')]);
++    host.framework.start();
++    await until(() => host.tools.entered.has('again'), 'the woken turn');
++    await host.framework.stop();
++  }
++
++  /** A start whose provider fails the first call with `error`, stopped while the turn is held for a retry. */
++  async stoppedWhileHeld(error: Error, hold = false): Promise<void> {
++    const provider = new MockMembrane();
++    provider.streamYielding = (request) => {
++      provider.calls.push(request);
++      throw error;
++    };
++    const host = await this.boot([], { provider, hold });
++    host.framework.pushEvent(incoming('are you there?'));
++    host.framework.start();
++    await until(() => this.held(host), 'the hold');
++    await host.framework.stop();
++  }
++
++  held({ framework }: Host): boolean {
++    const holds = (framework as unknown as { providerAccelerationCooldowns: Map<string, { heldRequests: unknown[] }> }).providerAccelerationCooldowns;
++    return (holds.get('assistant')?.heldRequests.length ?? 0) > 0;
 +  }
 +
 +  /** The store as a process that dies now would leave it. */
@@ -356,18 +374,25 @@ index 00000000..fa0d226a
 +  });
 +
 +  inWorld('is taken up when it was held for a retry', async (world) => {
-+    const provider = new MockMembrane();
-+    provider.streamYielding = (request) => {
-+      provider.calls.push(request);
-+      throw new Error('quota spent');
-+    };
-+    const host = await world.boot([], { provider });
-+    host.framework.start();
-+    host.framework.pushEvent(incoming('are you there?'));
-+    const holds = (host.framework as unknown as { providerAccelerationCooldowns: Map<string, { heldRequests: unknown[] }> }).providerAccelerationCooldowns;
-+    await until(() => (holds.get('assistant')?.heldRequests.length ?? 0) > 0, 'the hold');
-+    await host.framework.stop();
++    await world.stoppedWhileHeld(new Error('quota spent'), true);
 +    assert.equal((await world.requestsOfStart()).length, 1);
++  });
++
++  inWorld('waits after the start too when the provider has stated a wait', async (world) => {
++    await world.stoppedWhileHeld(new MembraneError({
++      type: 'rate_limit', retryable: true, httpStatus: 429, retryAfterMs: 3_600_000, message: 'slow down', rawError: { status: 429 },
++    }));
++    const second = await world.boot([]);
++    second.framework.start();
++    await until(() => world.held(second), 'the wait');
++    await second.framework.stop();
++    assert.deepEqual(second.requests(), [], 'nothing is sent into the wait');
++    const third = await world.boot([say('here')]);
++    third.framework.releaseProviderWait('assistant');
++    await third.framework.runUntilIdle();
++    await third.framework.stop();
++    assert.equal(third.requests().length, 1);
++    assert.equal(times(third.requests()[0]!, NOTE), 1);
 +  });
 +
 +  inWorld("stays a heartbeat's when it was one, so its plain words go to nobody", async (world) => {
@@ -384,13 +409,13 @@ index 00000000..fa0d226a
 +    await framework.stop();
 +  });
 +
-+  inWorld('makes no loop when the agent stops its own host in it, and again in the turn it is woken for', async (world) => {
++  inWorld('is taken up twice at most when the agent stops its own host in it each time', async (world) => {
 +    const restartsItsHost = async (event?: ProcessEvent): Promise<string[]> => {
 +      const host = await world.boot([lookCall(), restartCall()]);
 +      let stopped: Promise<void> | undefined;
 +      host.tools.restart = () => { stopped = host.framework.stop(); };
-+      host.framework.start();
 +      if (event) host.framework.pushEvent(event);
++      host.framework.start();
 +      await until(() => stopped !== undefined, 'the restart');
 +      await stopped;
 +      return host.requests();
@@ -400,7 +425,8 @@ index 00000000..fa0d226a
 +    assert.match(woken!, /stopped at 20\d\d-/, 'when the host stopped');
 +    assert.match(woken!, /test--restart/, 'the call is shown');
 +    assert.match(woken!, /whether it took effect is unknown/, 'and its outcome');
-+    assert.deepEqual(await world.requestsOfStart(), [], 'the woken turn is not started again');
++    await restartsItsHost();
++    assert.deepEqual(await world.requestsOfStart(), []);
 +  });
 +
 +  inWorld('is still taken up, and told once, if the host stops or dies again before that turn begins', async (world) => {
@@ -428,22 +454,6 @@ index 00000000..fa0d226a
 +    assert.equal(times(woken!, NOTE), 2, 'one line for each turn cut off');
 +  });
 +
-+  inWorld('is over once its agent completes a turn, though a rollback had brought the note back', async (world) => {
-+    await (await world.busy(incoming('are you there?'))).framework.stop();
-+    const host = await world.boot([say('I am.')]);
-+    const store = host.framework.getStore();
-+    const state = (): Record<string, unknown> => store.getStateJson('framework/state') as Record<string, unknown>;
-+    const { stoppedTurns } = state();
-+    assert.ok(stoppedTurns, 'premise: the note is there');
-+    await host.framework.runUntilIdle();
-+    store.setStateJson('framework/state', { ...state(), stoppedTurns });
-+    host.provider.pushResponse(say('Bye.'));
-+    host.framework.pushEvent(incoming('good night'));
-+    await host.framework.runUntilIdle();
-+    await host.framework.stop();
-+    assert.deepEqual(await world.requestsOfStart(), []);
-+  });
-+
 +  inWorld('wakes nobody after a crash, in that turn or in the turn it was taken up in', async (world) => {
 +    const first = await world.busy(incoming('are you there?'));
 +    assert.deepEqual(await world.requestsOfStart(world.killed(first)), [], 'after a crash');
@@ -460,7 +470,7 @@ index 00000000..fa0d226a
 +    assert.deepEqual(await world.requestsOfStart(await world.stoppedInAssembly()), []);
 +  });
 +
-+  inWorld('is taken up once more, and told once, if the host is stopped while that turn is assembled', async (world) => {
++  inWorld('is taken up once more, with no second line, if the next stop comes before the first answer', async (world) => {
 +    await (await world.busy(incoming('are you there?'))).framework.stop();
 +    await world.stoppedInAssembly();
 +    const requests = await world.requestsOfStart();
@@ -468,10 +478,18 @@ index 00000000..fa0d226a
 +    assert.equal(times(requests[0]!, NOTE), 1);
 +  });
 +
++  inWorld('is taken up once more, with a second line, if the next stop comes after the first answer', async (world) => {
++    await (await world.busy(incoming('are you there?'))).framework.stop();
++    await world.stoppedInTurn();
++    const requests = await world.requestsOfStart();
++    assert.equal(requests.length, 1);
++    assert.equal(times(requests[0]!, NOTE), 2);
++  });
++
 +  inWorld('is not taken up a third time', async (world) => {
 +    await (await world.busy(incoming('are you there?'))).framework.stop();
 +    await world.stoppedInAssembly();
-+    await world.stoppedInAssembly();
++    await world.stoppedInTurn();
 +    assert.deepEqual(await world.requestsOfStart(), []);
 +  });
 +
