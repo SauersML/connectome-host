@@ -143,6 +143,13 @@ if (process.argv[2] === '--make') {
   (await open()).close();
   const store = JsStore.openOrCreate({ path });
   if (!store.listStates().some((one) => one.id === SUMMARIES)) throw new Error(`the maker writes other lists than the host: ${store.listStates().map((one) => one.id)} and ${SUMMARIES}`);
+  // How far the maker is and what it holds, straight to the job's log: a machine that runs out of memory leaves no other trace.
+  const made0 = Date.now(), meminfo = (k) => Number(readFileSync('/proc/meminfo', 'utf8').match(new RegExp(`${k}: +(\\d+)`))[1]) / 2 ** 20;
+  const at = (what) => {
+    const free = meminfo('MemAvailable');
+    process.stderr.write(`maker, ${Math.round((Date.now() - made0) / 1000)} s: ${what}; holds ${(process.memoryUsage().rss / 2 ** 30).toFixed(2)} GB, ${free.toFixed(1)} GB available, ${meminfo('Dirty').toFixed(2)} GB not yet on disk\n`);
+    if (free < 1.5) throw new Error(`the maker stops: only ${free.toFixed(1)} GB of memory available (${what})`);
+  };
   let i = 0;
   const wholeAt = n(147_000), withDeltas = wholeAt + n(83_000), all = withDeltas + n(46_000);
   const add = () => store.appendToStateJsonWithIdentity(MESSAGES, message(i++), 'id', 'sequence');
@@ -152,6 +159,7 @@ if (process.argv[2] === '--make') {
   store.redactStateItems(MESSAGES, i - 1, i);
   while (i < all) add();
   store.sync();
+  at(`${all} messages written`);
   const ids = store.getStateJson(MESSAGES).map((m) => m.id), summaries = [], chunks = [], row = [];
   let next = 0;
   const mint = (level, sources, range) => {
@@ -167,14 +175,19 @@ if (process.argv[2] === '--make') {
   };
   for (let at = 12; at + 19 <= ids.length - 330; at += 19) { const of = ids.slice(at, at + 19), s = mint(1, of, { first: of[0], last: of[18] }); chunks.push({ id: `c-${chunks.length}`, sourceIds: of, compressed: true, summaryId: s.id }); }
   store.setStateJson(SUMMARIES, summaries); store.setStateJson(CHUNKS, chunks); store.setStateJson(COUNTER, next);
+  store.sync();
+  at(`${summaries.length} summaries written`);
   // The rest of the log: old whole writes of another list, which fill it as an agent's own old writes do.
   const size = () => statSync(join(path, 'records.log')).size / 2 ** 30, piece = Math.round(280e6 * scale);
   store.registerState({ id: 'zz-old-writes', strategy: 'snapshot' });
-  for (let k = 0; size() + piece / 2 ** 30 < gib; k++) { store.setStateJson('zz-old-writes', String(k % 10).repeat(piece)); if (k % 10 === 9) store.sync(); }
+  const old = '7'.repeat(piece);
+  for (let k = 1; size() + piece / 2 ** 30 < gib; k++) { store.setStateJson('zz-old-writes', old); store.sync(); if (k % 10 === 0) { Bun.gc(true); at(`log ${size().toFixed(1)} GiB`); } }
   store.setStateJson('zz-old-writes', 'none');
   store.close();
+  at('store closed');
   const cm = await open();
   cm.presentRows([]); cm.sync();
+  at('opened again');
   const seen = cm.getPresentedMessages().length, now = cm.getStore().getStateLen(CHUNKS);
   cm.close();
   for (const line of new Set(said)) console.log(`the maker heard: ${line}`);
@@ -297,7 +310,7 @@ function launch(build, data) {
 const storeOf = (data) => { const at = join(data, 'sessions'), all = readdirSync(at).filter((one) => existsSync(join(at, one, 'records.log'))); if (all.length !== 1) throw new Error(`one session expected, not ${all}`); return join(at, all[0]); };
 let copies = 0;
 const clone = (from, name) => { const to = join(base, `${name}-${++copies}`), { status: how, stderr } = spawnSync('cp', ['-a', '--reflink=always', from, to], { encoding: 'utf8' }); if (how !== 0) throw new Error(`cp: ${stderr}`); return to; };
-const child = (...args) => { const { status: how, signal, stdout, stderr } = spawnSync('bun', [me, ...args], { encoding: 'utf8', maxBuffer: 1 << 29, timeout: 1_800_000 }); if (how !== 0) throw new Error(`${args[0]} ended with ${signal ?? how}: ${stderr.slice(-700)} ${stdout.slice(-300)}`); return stdout.trim().split('\n'); };
+const child = (...args) => { const { status: how, signal, stdout, stderr } = spawnSync('bun', [me, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', args[0] === '--make' ? 'inherit' : 'pipe'], maxBuffer: 1 << 29, timeout: 1_800_000 }); if (how !== 0) throw new Error(`${args[0]} ended with ${signal ?? how}: ${(stderr ?? '').slice(-700)} ${stdout.slice(-300)}`); return stdout.trim().split('\n'); };
 const dropCaches = () => { spawnSync('sync'); const { status: how } = spawnSync('sudo', ['tee', '/proc/sys/vm/drop_caches'], { input: '3\n' }); if (how !== 0) throw new Error('the disk cache is not emptied'); };
 
 // ---------------------------------------------------------------- one store for all
