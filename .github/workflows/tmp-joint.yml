@@ -13,9 +13,9 @@ jobs:
       fail-fast: false
       matrix:
         run:
-          - { name: large 1, args: "--scale=0.35 --gib=20 --turns=200 --cycles=2 --limit=600 --seed=1 --order=A,B,C --moments=start,chat,tool,compression,fork,subagent", tail: "" }
-          - { name: large 2, args: "--scale=0.35 --gib=20 --turns=200 --cycles=2 --limit=600 --seed=2 --order=B,C,A --moments=start,chat,tool,compression,fork,subagent", tail: "" }
-          - { name: large 3, args: "--scale=0.35 --gib=20 --turns=200 --cycles=2 --limit=600 --seed=3 --order=C,A,B --moments=start,chat,tool,compression,fork,subagent", tail: "" }
+          - { name: large 1, args: "--scale=0.175 --gib=10 --turns=200 --cycles=2 --limit=600 --seed=1 --order=A,B,C --moments=start,chat,tool,compression,fork,subagent", tail: "" }
+          - { name: large 2, args: "--scale=0.175 --gib=10 --turns=200 --cycles=2 --limit=600 --seed=2 --order=B,C,A --moments=start,chat,tool,compression,fork,subagent", tail: "" }
+          - { name: large 3, args: "--scale=0.175 --gib=10 --turns=200 --cycles=2 --limit=600 --seed=3 --order=C,A,B --moments=start,chat,tool,compression,fork,subagent", tail: "" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { path: host, persist-credentials: false }

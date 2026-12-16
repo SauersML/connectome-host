@@ -126,6 +126,17 @@ if (process.argv[2] === '--read') {
   console.log(JSON.stringify({ counts, problems: problems.slice(0, 12), more: Math.max(0, problems.length - 12) }));
   process.exit(0);
 }
+if (process.argv[2] === '--fill') {
+  // Ten whole writes of one list, in a process of their own: a write hands its whole value back to JavaScript, and in a loop without pauses nothing frees it.
+  const [, , , build, path, piece, pauses] = process.argv, { JsStore } = await load(build, '@animalabs/chronicle'), store = JsStore.open({ path });
+  const old = '7'.repeat(Number(piece)), held = () => (process.memoryUsage().rss / 2 ** 30).toFixed(2), before = held();
+  for (let k = 0; k < 10; k++) { store.setStateJson('zz-old-writes', old); store.sync(); if (pauses === 'yes') { Bun.gc(true); await sleep(20); } }
+  process.stderr.write(`filler, pauses ${pauses}: held ${before} GB before and ${held()} GB after ten writes of ${(Number(piece) / 2 ** 30).toFixed(3)} GB; `);
+  Bun.gc(true); await sleep(200); Bun.gc(true); await sleep(200);
+  process.stderr.write(`${held()} GB after a rest\n`);
+  store.close();
+  process.exit(0);
+}
 if (process.argv[2] === '--make') {
   // The shape of a long-lived agent's store, from tmp-numbers/load.mjs on context-manager's tmp/load-hours, written by the released packages.
   const [, , , build, path, slot, scaleText, gibText] = process.argv, scale = Number(scaleText), gib = Number(gibText);
@@ -180,10 +191,15 @@ if (process.argv[2] === '--make') {
   // The rest of the log: old whole writes of another list, which fill it as an agent's own old writes do.
   const size = () => statSync(join(path, 'records.log')).size / 2 ** 30, piece = Math.round(280e6 * scale);
   store.registerState({ id: 'zz-old-writes', strategy: 'snapshot' });
-  const old = '7'.repeat(piece);
-  for (let k = 1; size() + piece / 2 ** 30 < gib; k++) { store.setStateJson('zz-old-writes', old); store.sync(); if (k % 10 === 0) { Bun.gc(true); at(`log ${size().toFixed(1)} GiB`); } }
-  store.setStateJson('zz-old-writes', 'none');
   store.close();
+  for (let k = 0; size() + 10 * piece / 2 ** 30 < gib; k++) {
+    const { status: how, signal } = spawnSync('bun', [me, '--fill', build, path, String(piece), k % 2 ? 'yes' : 'no'], { stdio: ['ignore', 'ignore', 'inherit'] });
+    if (how !== 0) throw new Error(`the filler ended with ${signal ?? how}`);
+  }
+  at(`log ${size().toFixed(1)} GiB`);
+  const last = JsStore.open({ path });
+  last.setStateJson('zz-old-writes', 'none');
+  last.close();
   at('store closed');
   const cm = await open();
   cm.presentRows([]); cm.sync();
