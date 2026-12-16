@@ -1,0 +1,390 @@
+// All open PRs together: a real connectome-host in up to three builds, on copies of one made-up store, with the same script.
+//   bun joint.mjs --builds=<dir> --dir=<where stores may lie> --order=A,B,C --scale=0.35 --gib=20 --turns=200 --cycles=1 --seed=1
+// For each build: a start with an empty disk cache, a second start, turns with tool calls, compressions and forks, then kills
+// (SIGKILL) at five moments. After every stop the store is read by a process of its own: every message, tool result, summary and
+// fork text the host had shown to the model must be there word for word, and the old part of the store unchanged.
+// The way of killing and checking is that of tests/crash/host-start.mjs on SauersML/chronicle, branch breaker.
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { TOKEN, textOf } from './text.mjs';
+
+if (!process.env.GITHUB_ACTIONS) throw new Error('this kills hosts, so it runs on a GitHub runner only');
+const me = fileURLToPath(import.meta.url), here = dirname(me);
+const option = (name, other) => process.argv.find((one) => one.startsWith(`--${name}=`))?.slice(name.length + 3) ?? other;
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const builds = resolve(option('builds', 'builds'));
+const hostOf = (build) => join(builds, build, 'node_modules/@animalabs/connectome-host');
+const load = (build, name) => import(pathToFileURL(Bun.resolveSync(name, join(hostOf(build), 'src'))).href);
+const sha = (v) => createHash('sha256').update(typeof v === 'string' ? v : JSON.stringify(v ?? null)).digest('hex').slice(0, 16);
+const isMessages = (id) => /(^|\/)messages$/.test(id), isSummaries = (id) => id.endsWith('autobio:summaries'), isChunks = (id) => id.endsWith('autobio:chunks');
+const STRATEGY = {
+  type: 'autobiographical', compressionModel: 'zz-summary', adaptiveResolution: true, enforceBudget: true, headWindowTokens: 4_000, recentWindowTokens: 113_446,
+  maxMessageTokens: 10_000, foldingStrategy: 'kv-unified', compressionContextBudgetTokens: 300_000,
+  kvUnified: {
+    policy: {
+      alpha: 0.7, budgetLowRatio: 0.6, budgetHighRatio: 0.85, budgetUnderLambda: 1_000, budgetOverLambda: 4_000, cacheLambda: 1, cacheScale: 100_000, cacheReadPrice: 0.1, cacheWritePrice: 2,
+      continuityLambda: 1, continuityScale: 100_000, continuityRecencyHalfLifeTokens: 100_000, continuityRecencyFloor: 0.2, continuityStableHalfLife: 16, continuityStableFloor: 0.25,
+    },
+    tokenBucketSize: 50_000, continuityBucketSize: 50_000, fidelityBucketSize: 100_000, labelCeiling: 100_000,
+    adoptEpsilon: 3_000, treeifyNonContiguousSummaries: false, preserveGapBearingSummaries: false, hysteresisCertificate: true,
+  },
+};
+const BUDGET = 300_000, MAX_OUT = 16_384;
+
+// ---------------------------------------------------------------- the readers and the maker, each a process of its own
+if (process.argv[2] === '--ids') {
+  const [, , , build, path] = process.argv, { JsStore } = await load(build, '@animalabs/chronicle');
+  const store = JsStore.open({ path });
+  console.log(JSON.stringify({ ids: store.listStates().map((one) => one.id), branches: store.listBranches().map((one) => one.name) }));
+  store.close();
+  process.exit(0);
+}
+if (process.argv[2] === '--spoil') {
+  // Broken on purpose: one old message taken out, or one old summary changed by a letter.
+  const [, , , build, path, what] = process.argv, { JsStore } = await load(build, '@animalabs/chronicle'), store = JsStore.open({ path });
+  if (what === 'message') store.redactStateItems('messages', 20, 21);
+  else { const id = store.listStates().map((one) => one.id).find(isSummaries), list = store.getStateJson(id); list[3].content = list[3].content.replace(/a/, 'e'); store.setStateJson(id, list); }
+  store.sync(); store.close();
+  process.exit(0);
+}
+if (process.argv[2] === '--read') {
+  // out: where the old part's hashes go (first reading) or are compared with. known: the marks the store must hold.
+  const [, , , build, path, base, first, knownFile, whole] = process.argv, { JsStore } = await load(build, '@animalabs/chronicle');
+  const store = JsStore.open({ path }), problems = [], counts = {};
+  const ids = store.listStates().map((one) => one.id), get = (id) => store.getStateJson(id) ?? [];
+  const lists = ids.filter(isMessages).map((id) => ({ id, items: get(id) })).filter((one) => one.items.length).sort((a, b) => b.items.length - a.items.length);
+  const main = lists[0]?.items ?? [];
+  const summaries = ids.filter(isSummaries).flatMap((id) => get(id).map((one) => ({ ...one, list: id })));
+  const chunks = ids.filter(isChunks).flatMap(get);
+  Object.assign(counts, { messages: main.length, otherLists: lists.slice(1).map((one) => `${one.id} ${one.items.length}`), summaries: summaries.length, chunks: chunks.length, branches: store.listBranches().length });
+  const old = { messages: main.map((m) => [m.id, sha([m.participant, m.content])]), summaries: summaries.map((s) => [s.id, sha(s.content)]) };
+  if (first === 'first') writeFileSync(base, JSON.stringify(old));
+  else {
+    const was = JSON.parse(readFileSync(base, 'utf8'));
+    for (const what of ['messages', 'summaries']) {
+      const now = new Map(old[what].map(([id, h], i) => [id, [h, i]]));
+      const gone = was[what].filter(([id]) => !now.has(id)), other = was[what].filter(([id, h]) => now.has(id) && now.get(id)[0] !== h);
+      let at = -1, order = 0;
+      for (const [id] of was[what]) if (now.has(id)) { if (now.get(id)[1] < at) order++; at = now.get(id)[1]; }
+      if (gone.length) problems.push(`${gone.length} old ${what} are missing, first ${gone[0][0]}`);
+      if (other.length) problems.push(`${other.length} old ${what} have other content, first ${other[0][0]}`);
+      if (order) problems.push(`${order} old ${what} stand in another order`);
+    }
+  }
+  // The marks. A mark must be there with its whole text; in the main list a message, answer or tool result only once.
+  const known = existsSync(knownFile) ? JSON.parse(readFileSync(knownFile, 'utf8')) : [];
+  const whereIs = new Map(), times = new Map();
+  const look = (text, name, count) => { for (const mark of new Set(text.match(TOKEN) ?? [])) { if (!text.includes(textOf(mark))) { if (!whereIs.has(mark)) whereIs.set(mark, 'cut'); continue; } whereIs.set(mark, whereIs.has(mark) && whereIs.get(mark) !== 'cut' ? whereIs.get(mark) : name); if (count) times.set(mark, (times.get(mark) ?? 0) + 1); } };
+  const all = (branch) => {
+    for (const id of store.listStates().map((one) => one.id).filter(isMessages)) for (const m of get(id)) look(JSON.stringify(m.content ?? m), branch ?? id, !branch && id === lists[0]?.id);
+  };
+  all();
+  for (const s of summaries) look(JSON.stringify(s.content), 'summaries', false);
+  let missing = known.filter((mark) => !whereIs.has(mark));
+  if (missing.length) { // a fork may live on a branch of its own
+    const back = store.currentBranch().name;
+    for (const { name } of store.listBranches()) if (name !== back) { try { store.switchBranch(name); all(`branch ${name}`); } catch (e) { problems.push(`branch ${name} can't be read: ${String(e.message).slice(0, 100)}`); } }
+    store.switchBranch(back);
+    missing = known.filter((mark) => !whereIs.has(mark));
+  }
+  const kinds = (marks) => { const n = {}; for (const m of marks) { const k = m.replace(/-\d+\.$/, ''); (n[k] ??= []).push(m); } return Object.entries(n).map(([k, l]) => `${l.length} ${k} (first ${l[0]})`).join(', '); };
+  const cut = known.filter((mark) => whereIs.get(mark) === 'cut'), twice = [...times].filter(([mark, n]) => n > 1 && /^(made-up message|answer|tool-result)/.test(mark)).map(([mark]) => mark);
+  if (missing.length) problems.push(`missing: ${kinds(missing)}`);
+  if (cut.length) problems.push(`not word for word: ${kinds(cut)}`);
+  if (twice.length) problems.push(`there twice: ${kinds(twice)}`);
+  counts.places = {}; for (const mark of known) { const k = `${mark.replace(/-\d+\.$/, '')} in ${whereIs.get(mark) ?? 'nothing'}`; counts.places[k] = (counts.places[k] ?? 0) + 1; }
+  counts.known = known.length;
+  const agents = ids.filter((id) => /subagent/.test(id)).map((id) => { try { return `${id}: ${Object.values(store.getStateJson(id)?.agents ?? {}).map((a) => `${a.name} ${a.status}`).join(', ')}`.slice(0, 300); } catch { return id; } });
+  counts.forks = agents;
+  if (whole === 'whole') {
+    const byId = new Map(summaries.map((s) => [`${s.list} ${s.id}`, s])), covered = new Set();
+    for (const s of summaries) {
+      if (s.level > 1) for (const id of s.sourceIds) if (!byId.has(`${s.list} ${id}`)) problems.push(`${s.id} is made of ${id}, which is gone`);
+      const parent = s.parentId ?? s.mergedInto;
+      if (parent && !byId.get(`${s.list} ${parent}`)?.sourceIds.includes(s.id)) problems.push(`${s.id} names parent ${parent}, which doesn't hold it`);
+    }
+    for (const c of ids.filter(isChunks)[0] ? get(ids.filter(isChunks)[0]) : []) for (const id of c.sourceIds) { if (covered.has(id)) problems.push(`row ${id} is in two chunks`); covered.add(id); }
+  }
+  store.close();
+  console.log(JSON.stringify({ counts, problems: problems.slice(0, 12), more: Math.max(0, problems.length - 12) }));
+  process.exit(0);
+}
+if (process.argv[2] === '--make') {
+  // The shape of a long-lived agent's store, from tmp-numbers/load.mjs on context-manager's tmp/load-hours, written by the released packages.
+  const [, , , build, path, slot, scaleText, gibText] = process.argv, scale = Number(scaleText), gib = Number(gibText);
+  const { JsStore } = await load(build, '@animalabs/chronicle'), { AutobiographicalStrategy, ContextManager } = await load(build, '@animalabs/context-manager');
+  const MESSAGES = 'messages', SUMMARIES = `${slot}autobio:summaries`, CHUNKS = `${slot}autobio:chunks`, COUNTER = `${slot}autobio:counter`, n = (x) => Math.round(x * scale);
+  let seed = 7;
+  const rand = (k) => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) % k;
+  const WORDS = 'the agent context cache prefix token compress memory chunk summary message query response result tool alpha beta gamma'.split(' ');
+  const words = (chars) => { const w = []; for (let k = 0; k < chars;) { const x = WORDS[rand(WORDS.length)]; w.push(x); k += x.length + 1; } return w.join(' '); };
+  const message = (i) => ({ participant: i % 2 ? 'agent' : 'user', timestamp: 1.7e12 + i * 60_000, content: [{ type: 'text', text: `${i % 3 ? '' : 'a — b '}m${i} ${words(200 + rand(2560))}` }] });
+  const said = [];
+  for (const k of ['error', 'warn', 'info']) console[k] = (...a) => { said.push(a.join(' ').slice(0, 260)); };
+  const { type, ...settings } = STRATEGY;
+  const open = () => ContextManager.open({ path, namespace: slot.replace(/\/$/, ''), membrane: { complete: async () => { throw new Error('no compression while the store is made'); } }, strategy: new AutobiographicalStrategy({ ...settings, hierarchical: true, autoTickOnNewMessage: false, summaryParticipant: 'agent' }) });
+  (await open()).close();
+  const store = JsStore.openOrCreate({ path });
+  if (!store.listStates().some((one) => one.id === SUMMARIES)) throw new Error(`the maker writes other lists than the host: ${store.listStates().map((one) => one.id)} and ${SUMMARIES}`);
+  let i = 0;
+  const wholeAt = n(147_000), withDeltas = wholeAt + n(83_000), all = withDeltas + n(46_000);
+  const add = () => store.appendToStateJsonWithIdentity(MESSAGES, message(i++), 'id', 'sequence');
+  while (i < wholeAt) add();
+  store.setStateJson(MESSAGES, store.getStateJson(MESSAGES));
+  while (i < withDeltas) add();
+  store.redactStateItems(MESSAGES, i - 1, i);
+  while (i < all) add();
+  store.sync();
+  const ids = store.getStateJson(MESSAGES).map((m) => m.id), summaries = [], chunks = [], row = [];
+  let next = 0;
+  const mint = (level, sources, range) => {
+    const text = `I remember — ${next} ${words(6900)}`;
+    const s = { id: `L${level}-${next++}`, level, content: text, tokens: Math.ceil(text.length / 4), sourceLevel: level - 1, sourceIds: sources, sourceRange: range, created: 1.7e12, responseContent: [{ type: 'text', text }], provenance: { stopReason: 'end_turn', requestHash: 'h'.repeat(64), model: 'mock' } };
+    summaries.push(s);
+    (row[level] ??= []).push(s);
+    if (row[level].length < 6) return s;
+    const six = row[level]; row[level] = [];
+    const parent = mint(level + 1, six.map((x) => x.id), { first: six[0].sourceRange.first, last: six[5].sourceRange.last });
+    for (const x of six) x.parentId = x.mergedInto = parent.id;
+    return s;
+  };
+  for (let at = 12; at + 19 <= ids.length - 330; at += 19) { const of = ids.slice(at, at + 19), s = mint(1, of, { first: of[0], last: of[18] }); chunks.push({ id: `c-${chunks.length}`, sourceIds: of, compressed: true, summaryId: s.id }); }
+  store.setStateJson(SUMMARIES, summaries); store.setStateJson(CHUNKS, chunks); store.setStateJson(COUNTER, next);
+  // The rest of the log: old whole writes of another list, which fill it as an agent's own old writes do.
+  const size = () => statSync(join(path, 'records.log')).size / 2 ** 30, piece = Math.round(280e6 * scale);
+  store.registerState({ id: 'zz-old-writes', strategy: 'snapshot' });
+  for (let k = 0; size() + piece / 2 ** 30 < gib; k++) { store.setStateJson('zz-old-writes', String(k % 10).repeat(piece)); if (k % 10 === 9) store.sync(); }
+  store.setStateJson('zz-old-writes', 'none');
+  store.close();
+  const cm = await open();
+  cm.presentRows([]); cm.sync();
+  const seen = cm.getPresentedMessages().length, now = cm.getStore().getStateLen(CHUNKS);
+  cm.close();
+  for (const line of new Set(said)) console.log(`the maker heard: ${line}`);
+  if (said.some((x) => /FAIL-CLOSED|repaired|released|halted/i.test(x)) || seen < 300 || now > chunks.length + 50) throw new Error(`this store is no use: ${seen} messages in the window, ${now} chunks of ${chunks.length}`);
+  console.log(JSON.stringify({ messages: ids.length, summaries: summaries.length, chunks: chunks.length, logGB: Number((size() * 1.0737).toFixed(2)) }));
+  process.exit(0);
+}
+
+// ---------------------------------------------------------------- the stand-in model
+const base = join(resolve(option('dir')), `joint-${process.pid}`);
+mkdirSync(base);
+let state = Number(option('seed', '1')) * 7919;
+const random = () => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; };
+const said = (text) => console.log(`${new Date().toISOString().slice(11, 19)} ${text}`);
+const until = async (what, check, limit = 60_000) => { for (const end = Date.now() + limit; Date.now() < end; await sleep(10)) { const got = await check(); if (got) return got; } throw new Error(`timed out after ${limit / 1000} s: ${what}`); };
+let served = 0, answers = 0, tools = 0, tasks = 0, spoken = 0, folds = 0, chats = 0, last = 0, open = 0, done = false, todo = { tools: 0, fork: false };
+let known = new Set(), forks = new Map(), odd = new Set(), hook = {};
+const model = createServer((request, response) => {
+  const parts = [];
+  open++;
+  request.on('data', (part) => { parts.push(part); });
+  request.on('end', () => {
+    const asked = JSON.parse(Buffer.concat(parts).toString()), n = ++served, text = JSON.stringify(asked.messages);
+    const fold = asked.model === 'zz-summary', task = [...text.matchAll(/Your intention for this stream: zz-task-(\d+)/g)].at(-1)?.[1];
+    const tool = (end) => { const name = asked.tools?.map((one) => one.function?.name).find((one) => one?.endsWith(end)); if (!name) odd.add(`no tool named ${end} was offered`); return name; };
+    let content, call = null;
+    if (fold) { folds++; content = textOf(`summary-${n}.`); hook.fold?.(); } else {
+      for (const mark of text.match(TOKEN) ?? []) known.add(mark);
+      if (task) {
+        const step = (forks.get(task) ?? 0) + 1; forks.set(task, step);
+        content = textOf(`fork-note-${n}.`);
+        if (step <= 2) call = [tool('look_up'), { n: ++tools }]; else if (step === 3) call = [tool('return'), { result: textOf(`fork-result-${task}.`) }];
+        hook.fork?.();
+      } else {
+        chats++;
+        content = textOf(`answer-${++answers}.`);
+        if (todo.fork) { todo.fork = false; call = [tool('fork'), { name: `zz-fork-${++tasks}`, task: `zz-task-${tasks}` }]; }
+        else if (todo.tools > 0) { todo.tools--; call = [tool('look_up'), { n: ++tools }]; hook.tool?.(); }
+        else done = true;
+        hook.chat?.();
+      }
+    }
+    const words = Math.round(text.length / 4), usage = { prompt_tokens: words, completion_tokens: 200, total_tokens: words + 200 };
+    const calls = call?.[0] ? [{ index: 0, id: `call_${n}`, type: 'function', function: { name: call[0], arguments: JSON.stringify(call[1]) } }] : undefined;
+    const end = calls ? 'tool_calls' : 'stop', id = { id: `r${n}`, created: 1, model: asked.model };
+    if (asked.stream) {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = (delta, finish_reason, more = {}) => `data: ${JSON.stringify({ ...id, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }], ...more })}\n\n`;
+      response.end(`${chunk({ role: 'assistant', content }, null)}${calls ? chunk({ tool_calls: calls }, null) : ''}${chunk({}, end, { usage })}data: [DONE]\n\n`);
+    } else {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ ...id, object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content, ...(calls ? { tool_calls: calls } : {}) }, finish_reason: end }], usage }));
+    }
+    last = Date.now();
+  });
+  response.on('close', () => { open--; last = Date.now(); });
+});
+await new Promise((ready) => model.listen(0, '127.0.0.1', ready));
+const recipe = join(base, 'recipe.json');
+writeFileSync(recipe, JSON.stringify({ name: 'Joint test', agent: { name: 'agent', provider: 'openai-compatible', baseUrl: `http://127.0.0.1:${model.address().port}/v1`, model: 'zz-model', systemPrompt: 'made-up words', maxTokens: MAX_OUT, contextBudgetTokens: BUDGET, strategy: STRATEGY },
+  mcpServers: { zz: { command: 'node', args: [join(here, 'server.mjs')] } }, modules: { subagents: true, lessons: false, retrieval: false, wake: false, workspace: false } }));
+
+// ---------------------------------------------------------------- a real host
+const running = new Set();
+process.on('exit', () => { for (const child of running) child.kill('SIGKILL'); });
+const status = (pid, field) => { try { return Number(new RegExp(`${field}:\\s+(\\d+)`).exec(readFileSync(`/proc/${pid}/status`, 'utf8'))[1]) / 1e6; } catch { return 0; } };
+const firstSeen = new Set();
+function launch(build, data) {
+  const out = openSync(`${data}.out`, 'a'), meter = `${data}.meter`, began = Date.now();
+  const child = spawn('bun', ['--preload', join(here, 'meter.mjs'), join(hostOf(build), 'src/index.ts'), recipe, '--headless'], { cwd: base, stdio: ['ignore', out, out], env: { PATH: process.env.PATH, HOME: base, DATA_DIR: data, ZZ_METER: meter } });
+  running.add(child);
+  let ended = null, socket = null, highest = 0;
+  const samples = [];
+  const gone = new Promise((over) => child.on('exit', (code, signal) => { ended = signal ?? code; running.delete(child); over(ended); }));
+  const poll = setInterval(() => { highest = Math.max(highest, status(child.pid, 'VmHWM')); samples.push([Date.now(), status(child.pid, 'VmRSS')]); }, 100);
+  gone.then(() => clearInterval(poll));
+  const tail = () => readFileSync(`${data}.out`, 'utf8').slice(-900);
+  const alive = () => { if (ended !== null) throw new Error(`the host ended with ${ended}: ${tail()}`); };
+  const answersNow = async (limit = 900_000) => {
+    await until('the host answers', async () => {
+      alive();
+      socket = existsSync(join(data, 'ipc.sock')) ? await new Promise((over) => { const one = connect(join(data, 'ipc.sock'), () => over(one)); one.on('error', () => over(null)); }) : null;
+      return socket !== null;
+    }, limit);
+    socket.on('data', () => {}).on('error', () => {});
+    if (!firstSeen.has(build)) { firstSeen.add(build); const maps = new Set(readFileSync(`/proc/${child.pid}/maps`, 'utf8').match(/\/\S*chronicle\S*\.node/g)); for (const f of maps) said(`${build} runs ${f.replace(builds, '')} ${sha(readFileSync(f).toString('latin1')).slice(0, 12)}`); }
+    return Date.now() - began;
+  };
+  const say = (plan = {}) => { todo = { tools: plan.tools ?? 0, fork: plan.fork ?? false }; done = false; const mark = `made-up message-${++spoken}.`; socket.write(`${JSON.stringify({ type: 'text', content: textOf(mark) })}\n`); return mark; };
+  /** One message, its tool calls, its fork if there is one, and the last answer. */
+  const turn = async (plan = {}, limit = 300_000) => {
+    const at = Date.now(), mark = say(plan), task = plan.fork ? tasks + 1 : 0;
+    await until(`the turn of ${mark}`, () => { alive(); return done && known.has(mark); }, limit);
+    if (task) await until(`the result of fork ${task}`, () => { alive(); return known.has(`fork-result-${task}.`); }, limit);
+    const took = Date.now() - at;
+    await until('quiet', () => open === 0 && Date.now() - last > 150, limit);
+    return took;
+  };
+  const kill = async () => { child.kill('SIGKILL'); const how = await gone; socket?.destroy(); return how; };
+  const stop = async () => { socket.write(`${JSON.stringify({ type: 'shutdown' })}\n`); const how = await Promise.race([gone, sleep(180_000).then(() => 'nothing after 180 s')]); if (how !== 0) await kill(); socket.destroy(); return how; };
+  const pauses = (from, to = Infinity) => (existsSync(meter) ? readFileSync(meter, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []).filter(([at]) => at >= from && at <= to).map(([, ms]) => ms);
+  return { began, answers: answersNow, say, turn, kill, stop, pauses, highest: () => Math.max(highest, status(child.pid, 'VmHWM')), rest: () => status(child.pid, 'VmRSS'), highestSince: (from) => Math.max(0, ...samples.filter(([at]) => at >= from).map(([, x]) => x)), alive };
+}
+const storeOf = (data) => { const at = join(data, 'sessions'), all = readdirSync(at).filter((one) => existsSync(join(at, one, 'records.log'))); if (all.length !== 1) throw new Error(`one session expected, not ${all}`); return join(at, all[0]); };
+let copies = 0;
+const clone = (from, name) => { const to = join(base, `${name}-${++copies}`), { status: how, stderr } = spawnSync('cp', ['-a', '--reflink=always', from, to], { encoding: 'utf8' }); if (how !== 0) throw new Error(`cp: ${stderr}`); return to; };
+const child = (...args) => { const { status: how, signal, stdout, stderr } = spawnSync('bun', [me, ...args], { encoding: 'utf8', maxBuffer: 1 << 29, timeout: 1_800_000 }); if (how !== 0) throw new Error(`${args[0]} ended with ${signal ?? how}: ${stderr.slice(-700)} ${stdout.slice(-300)}`); return stdout.trim().split('\n'); };
+const dropCaches = () => { spawnSync('sync'); const { status: how } = spawnSync('sudo', ['tee', '/proc/sys/vm/drop_caches'], { input: '3\n' }); if (how !== 0) throw new Error('the disk cache is not emptied'); };
+
+// ---------------------------------------------------------------- one store for all
+const scale = Number(option('scale', '0.02')), turns = Number(option('turns', '200')), cycles = Number(option('cycles', '1')), order = option('order', 'A,B,C').split(',');
+const reset = () => { known = new Set(); forks = new Map(); odd = new Set(); hook = {}; todo = { tools: 0, fork: false }; };
+const seedData = join(base, 'seed');
+mkdirSync(seedData);
+let host = launch('A', seedData);
+await host.answers();
+await host.stop();
+const tiny = JSON.parse(child('--ids', 'A', storeOf(seedData)).at(-1)), slot = tiny.ids.find(isSummaries)?.replace(/autobio:summaries$/, '');
+said(`an empty store of the host: ${tiny.ids.join(', ')}; branches ${tiny.branches}`);
+if (slot === undefined || !tiny.ids.includes('messages')) throw new Error('the host names its lists in another way');
+const made = join(base, 'made'), session = storeOf(seedData).split('/').at(-1);
+mkdirSync(join(made, 'sessions'), { recursive: true });
+for (const one of readdirSync(seedData)) if (!['sessions', 'ipc.sock', 'headless.pid'].includes(one)) cpSync(join(seedData, one), join(made, one), { recursive: true });
+const t0 = Date.now();
+said(`made: ${child('--make', 'A', join(made, 'sessions', session), slot, String(scale), option('gib', '0')).join(' | ')} in ${Math.round((Date.now() - t0) / 1000)} s`);
+host = launch('A', made);
+await host.answers();
+await host.turn();
+await host.turn({ tools: 1 });
+said(`the released host works on it; stopped with ${await host.stop()}`);
+const before = join(base, 'before.json'), marks = join(base, 'marks.json');
+const judge = (build, data, whole = '') => { writeFileSync(marks, JSON.stringify([...known])); return JSON.parse(child('--read', build, clone(storeOf(data), 'look'), before, 'again', marks, whole).at(-1)); };
+child('--read', 'A', clone(storeOf(made), 'look'), before, 'first', marks);
+said(`first reading: ${JSON.stringify(judge('A', made, 'whole'))}`);
+const baseKnown = [...known];
+
+// ---------------------------------------------------------------- the same for every build
+const middle = (l) => [...l].sort((a, b) => a - b)[l.length >> 1] ?? 0, s1 = (ms) => Number((ms / 1000).toFixed(1)), gb = (x) => Number(x.toFixed(2));
+const rows = [], bad = [];
+for (const build of order) {
+  const row = { build, problems: [] };
+  const wrong = (where, text) => { row.problems.push(`${where}: ${text}`); said(`${build} PROBLEM ${where}: ${text}`); };
+  const check = (data, where, whole) => { try { const got = judge(build, data, whole); for (const p of got.problems) wrong(where, p); if (got.more) wrong(where, `and ${got.more} more`); return got.counts; } catch (e) { wrong(where, `the store can't be read: ${e.message.slice(0, 500)}`); return null; } };
+  rows.push(row);
+  try {
+    reset(); for (const mark of baseKnown) known.add(mark);
+    const data = clone(made, build);
+    dropCaches();
+    host = launch(build, data);
+    row.coldUp = s1(await host.answers());
+    await host.turn(); row.coldFirstAnswer = s1(Date.now() - host.began - 150);
+    row.coldPause = s1(Math.max(0, ...host.pauses(host.began))); row.coldHighest = gb(host.highest());
+    let how = await host.stop(); if (how !== 0) wrong('clean stop after the cold start', String(how));
+
+    host = launch(build, data);
+    const usual = await host.answers(), up = Date.now();
+    row.secondUp = s1(usual);
+    await host.turn(); row.secondFirstAnswer = s1(Date.now() - host.began - 150);
+    row.startPause = s1(Math.max(0, ...host.pauses(host.began))); row.startHighest = gb(host.highest());
+    const from = Date.now(), foldsBefore = folds, took = [], every = Math.max(4, Math.floor(turns / 4));
+    for (let i = 1; i <= turns; i++) took.push(await host.turn({ tools: i % 4, fork: i % every === 0 }));
+    await sleep(3000);
+    const work = host.pauses(from);
+    Object.assign(row, { turns, compressions: folds - foldsBefore, forks: forks.size, turnMiddle: s1(middle(took)), turnSlowest: s1(Math.max(...took)), workPause: s1(Math.max(0, ...work)), pausesOver1s: work.filter((ms) => ms > 1000).length, pausedInAll: s1(work.reduce((a, b) => a + b, 0)), worked: s1(Date.now() - from), highest: gb(host.highest()), rest: gb(host.rest()) });
+    // 133 messages at once, as after a gap.
+    await sleep(5000);
+    const burst = Date.now(), restBefore = host.rest(), many = Array.from({ length: 133 }, () => host.say());
+    await until('the answer to the burst', () => { host.alive(); return done && many.every((mark) => known.has(mark)); }, 900_000);
+    row.burstTook = s1(Date.now() - burst);
+    await until('quiet after the burst', () => open === 0 && Date.now() - last > 1000, 300_000);
+    row.burstPause = s1(Math.max(0, ...host.pauses(burst))); row.burstHighest = gb(host.highestSince(burst)); row.burstRise = gb(host.highestSince(burst) - restBefore);
+    how = await host.stop(); if (how !== 0) wrong('clean stop after the work', String(how));
+    if (!row.compressions) wrong('premise', 'no compression came');
+    if (!row.forks) wrong('premise', 'no fork came');
+    row.counts = check(data, 'after the work', 'whole');
+    // Controls: the check must notice each of these, or it proves nothing.
+    const later = JSON.parse(child('--read', build, clone(storeOf(made), 'look'), before, 'again', marks, '').at(-1)).problems.join('; ');
+    if (!/missing: .*made-up message.*/.test(later) || !/tool-result/.test(later) || !/answer/.test(later)) wrong('control', `a store without the work was not noticed: ${later || 'no problem found'}`);
+    for (const [what, rule] of [['message', /^1 old messages are missing/], ['summary', /^1 old summaries have other content/]]) {
+      const spoiled = clone(storeOf(data), 'spoiled'); child('--spoil', build, spoiled, what);
+      const got = JSON.parse(child('--read', build, spoiled, before, 'again', marks, '').at(-1)).problems;
+      if (!got.some((p) => rule.test(p))) wrong('control', `a spoiled ${what} was not noticed: ${got.join('; ') || 'no problem found'}`);
+    }
+    said(`${build} ${JSON.stringify(row)}`);
+
+    row.kills = 0;
+    for (let cycle = 1; cycle <= cycles; cycle++) for (const moment of ['start', 'chat', 'tool', 'compression', 'fork']) {
+      const where = `kill during ${moment === 'start' ? 'a start' : `a ${moment}${moment === 'tool' || moment === 'chat' ? ' call' : ''}`} (${cycle})`;
+      try {
+        host = launch(build, data);
+        if (moment === 'start') await sleep(random() * usual * 1.2);
+        else {
+          await host.answers();
+          let hit = false;
+          const waits = { chat: 60, tool: 60, compression: 90, fork: 120 }[moment];
+          hook = { [{ chat: 'chat', tool: 'tool', compression: 'fold', fork: 'fork' }[moment]]: () => { hit = true; } };
+          if (moment === 'compression') for (let i = 0; i < 60 && !hit; i++) { const at = chats; host.say({ tools: i % 3 }); await until('an answer or a compression', () => hit || (done && chats > at), 300_000); if (!hit) await sleep(40); }
+          else { host.say({ tools: moment === 'tool' ? 2 : 0, fork: moment === 'fork' }); await until(where, () => hit, 300_000); }
+          if (!hit) wrong(where, 'the moment never came');
+          await sleep(random() * waits);
+        }
+        hook = {};
+        const ended = await host.kill();
+        if (ended !== 'SIGKILL') wrong(where, `the host had ended by itself with ${ended}`);
+        row.kills++;
+        check(data, `after a ${where}`);
+        host = launch(build, data);
+        const again = await host.answers();
+        if (again > usual * 4 + 15_000) wrong(`start after a ${where}`, `took ${s1(again)} s, usual ${s1(usual)} s`);
+        await host.turn({ tools: 1 });
+        const stopped = await host.stop(); if (stopped !== 0) wrong(`clean stop after a ${where}`, String(stopped));
+        row.afterKills = check(data, `after a ${where}, a start, a turn and a clean stop`, 'whole');
+      } catch (e) { hook = {}; await host.kill(); wrong(where, `the host doesn't start or work: ${e.message.slice(0, 700)}`); }
+    }
+    for (const one of odd) wrong('premise', one);
+  } catch (e) { await host.kill(); wrong('the run', e.message.slice(0, 900)); }
+  row.everything = row.problems.length ? 'NO' : 'yes';
+  console.log(`ROW ${JSON.stringify({ scale, seed: option('seed', '1'), order: order.join(''), ...row })}`);
+}
+const cols = [['build', 'build'], ['cold start, answers after, s', 'coldUp'], ['first answer, s', 'coldFirstAnswer'], ['second start, s', 'secondUp'], ['first answer, s', 'secondFirstAnswer'], ['highest memory at the start, GB', 'startHighest'], ['highest in all, GB', 'highest'], ['longest pause at the start, s', 'startPause'], ['longest pause at work, s', 'workPause'], ['a turn, middle, s', 'turnMiddle'], ['133 messages at once: longest pause, s', 'burstPause'], ['memory then, GB', 'burstHighest'], ['compressions', 'compressions'], ['kills', 'kills'], ['everything still there', 'everything']];
+const table = [`| ${cols.map(([t]) => t).join(' | ')} |`, `|${cols.map(() => '---|').join('')}`, ...rows.map((r) => `| ${cols.map(([, k]) => r[k] ?? '-').join(' | ')} |`)].join('\n');
+console.log(table);
+for (const r of rows) for (const p of r.problems) console.log(`${r.build}: ${p}`);
+if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, `${table}\n\n${rows.flatMap((r) => r.problems.map((p) => `- ${r.build}: ${p}`)).join('\n')}\n`);
+process.exit(rows.some((r) => r.problems.length) ? 1 : 0);
