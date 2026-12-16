@@ -53,7 +53,7 @@ if (process.argv[2] === '--spoil') {
     if (at < 0) throw new Error(`${mark} is not in ${id}`);
     store.redactStateItems(id, at, at + 1);
   } else if (what === 'message') store.redactStateItems('messages', 20, 21);
-  else { const id = store.listStates().map((one) => one.id).find(isSummaries), list = store.getStateJson(id); list[3].content = list[3].content.replace(/a/, 'e'); store.setStateJson(id, list); }
+  else { const id = store.listStates().map((one) => one.id).find((one) => isSummaries(one) && one.startsWith('agents/agent/')), list = store.getStateJson(id); list[3].content = list[3].content.replace(/a/, 'e'); store.setStateJson(id, list); }
   store.sync(); store.close();
   process.exit(0);
 }
@@ -67,13 +67,13 @@ if (process.argv[2] === '--read') {
   const summaries = ids.filter(isSummaries).flatMap((id) => get(id).map((one) => ({ ...one, list: id })));
   const chunks = ids.filter(isChunks).flatMap((id) => get(id).map((one) => ({ ...one, list: id })));
   Object.assign(counts, { messages: main.length, otherLists: lists.slice(1).map((one) => `${one.id} ${one.items.length}`), summaries: summaries.length, chunks: chunks.length, branches: store.listBranches().length });
-  const old = { messages: main.map((m) => [m.id, sha([m.participant, m.content])]), summaries: summaries.map((s) => [`${s.list} ${s.id}`, sha(s.content)]), chunks: chunks.map((c) => [`${c.list} ${c.id}`, sha([c.sourceIds, c.summaryId])]) };
+  const old = { messages: main.map((m) => [m.id, sha([m.participant, m.content])]), summaries: summaries.map((s) => [`${s.list} ${s.id}`, sha(s.content)]), chunks: chunks.map((c) => [`${c.list} ${c.id}`, sha(c.sourceIds), c.summaryId ?? '']) };
   if (first === 'first') writeFileSync(base, JSON.stringify(old));
   else {
     const was = JSON.parse(readFileSync(base, 'utf8'));
     for (const what of ['messages', 'summaries', 'chunks']) {
-      const now = new Map(old[what].map(([id, h], i) => [id, [h, i]]));
-      const gone = was[what].filter(([id]) => !now.has(id)), other = was[what].filter(([id, h]) => now.has(id) && now.get(id)[0] !== h);
+      const now = new Map(old[what].map(([id, h, summary], i) => [id, [h, i, summary]]));
+      const gone = was[what].filter(([id]) => !now.has(id)), other = was[what].filter(([id, h, summary]) => now.has(id) && (now.get(id)[0] !== h || (summary && now.get(id)[2] !== summary))); // an old chunk may get its summary, not lose or change it
       let at = -1, order = 0;
       for (const [id] of was[what]) if (now.has(id)) { if (now.get(id)[1] < at) order++; at = now.get(id)[1]; }
       if (gone.length) problems.push(`${gone.length} old ${what} are missing, first ${gone[0][0]}`);
@@ -106,7 +106,7 @@ if (process.argv[2] === '--read') {
   counts.home = {}; for (const [mark, home] of known) if (places.get(mark)?.has(home)) { const k = `${mark.replace(/-\d+\.$/, '')} in ${home.replace(/\d+/, 'N')}`; counts.home[k] = (counts.home[k] ?? 0) + 1; }
   counts.stored = [...places].filter(([mark, at]) => mark.startsWith('summary-') && at.has('summaries')).map(([mark]) => mark);
   counts.known = known.length;
-  const agents = ids.filter((id) => /subagent/.test(id)).map((id) => { try { return `${id}: ${Object.values(store.getStateJson(id)?.agents ?? {}).map((a) => `${a.name} ${a.status}`).join(', ')}`.slice(0, 300); } catch { return id; } });
+  const agents = ids.filter((id) => id === 'modules/subagent/state').map((id) => { try { return `${id}: ${Object.values(store.getStateJson(id)?.agents ?? {}).map((a) => `${a.name} ${a.status}`).join(', ')}`.slice(0, 300); } catch { return id; } });
   counts.forks = agents;
   if (whole === 'whole') {
     const byId = new Map(summaries.map((s) => [`${s.list} ${s.id}`, s])), covered = new Set();
@@ -185,7 +185,7 @@ let state = Number(option('seed', '1')) * 7919;
 const random = () => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; };
 const said = (text) => console.log(`${new Date().toISOString().slice(11, 19)} ${text}`);
 const until = async (what, check, limit = 60_000) => { for (const end = Date.now() + limit; Date.now() < end; await sleep(10)) { const got = await check(); if (got) return got; } throw new Error(`timed out after ${limit / 1000} s: ${what}`); };
-let served = 0, answers = 0, tools = 0, tasks = 0, spoken = 0, folds = 0, forkFolds = 0, chats = 0, last = 0, open = 0, done = false, todo = { tools: 0, fork: false };
+let served = 0, answers = 0, tools = 0, tasks = 0, spoken = 0, folds = 0, forkFolds = 0, titles = 0, chats = 0, last = 0, open = 0, done = false, todo = { tools: 0, fork: false };
 let known = new Map(), forks = new Map(), odd = new Set(), hook = {}, slowTool = 0;
 const owner = new Map(), minted = [], trace = [];
 let refused = new Map(); // forks the host didn't start, or that ended without a result, with the words the agent got
@@ -202,6 +202,8 @@ const model = createServer((request, response) => {
     const closing = JSON.stringify(asked.messages.at(-1)?.content ?? ''), forkFold = asked.model !== 'zz-summary' && /(?:~|Aim for about )\d+ tokens/.test(closing), fold = asked.model === 'zz-summary' || forkFold, task = [...text.matchAll(/Your intention for this stream: zz-task-(\d+)/g)].at(-1)?.[1];
     const tool = (end) => { const name = asked.tools?.map((one) => one.function?.name).find((one) => one?.endsWith(end)); if (!name) { odd.add(`no tool named ${end} was offered; the tools: ${asked.tools?.map((one) => one.function?.name).join(' ').slice(0, 300)}`); if (!task) { done = true; todo = { tools: 0, fork: false }; } } return name; };
     let content, call = null;
+    // The host asks for a title of the session, with no tools: not a turn, and nothing that has to stay.
+    if (!fold && !task && !asked.tools?.length) { titles++; last = Date.now(); const title = { id: `r${n}`, created: 1, model: asked.model }; if (asked.stream) { response.writeHead(200, { 'content-type': 'text/event-stream' }); response.end(`data: ${JSON.stringify({ ...title, object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: 'made-up title' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`); } else { response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify({ ...title, object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: 'made-up title' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } })); } return; }
     for (const mark of text.match(TOKEN) ?? []) learn(mark);
     const look = () => { owner.set(`tool-result-${++tools}.`, task ? `zz-fork-${task}` : 'main'); return { n: tools, ...(slowTool && !task ? { ms: slowTool } : {}) }; };
     if (forkFold) { forkFolds++; content = textOf(`fork-summary-${n}.`); } else if (fold) { folds++; minted.push(`summary-${n}.`); content = textOf(`summary-${n}.`); await hook.fold?.(`summary-${n}.`); } else {
