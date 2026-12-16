@@ -5,28 +5,58 @@ on:
 permissions:
   contents: read
 jobs:
-  trial:
+  repair:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with: { persist-credentials: false }
       - uses: actions/checkout@v6
         with:
           repository: anima-research/agent-framework
-          ref: da58b431049ca4a7858497bd790b416b510e64de
+          ref: 07e3f0066bdac97a0526bbc5e4418a28459e604d
           path: af
           persist-credentials: false
       - uses: actions/setup-node@v6
         with: { node-version: 24 }
-      - name: Install, add the test, build
+      - name: Install, apply the repair, build
         working-directory: af
         run: |
-          git log -1 --format=%H
           npm install --no-audit --no-fund
-          cp ../trial/zz-restart-loss.test.ts test/
+          git apply --index ../trial/repair.patch
           npm run build
           npm run pretest
-      - name: What a stop and a start lose
+      - name: The repair's tests
         working-directory: af
-        run: node --test --test-force-exit --test-timeout=120000 dist/test/zz-restart-loss.test.js
+        run: node --test --test-force-exit --test-timeout=120000 dist/test/wake-turn-cut-by-stop.test.js
+      - name: Each part of the repair taken out
+        if: always()
+        working-directory: af
+        run: node ../trial/take-out.mjs
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - uses: actions/checkout@v6
+        with:
+          repository: anima-research/agent-framework
+          ref: 07e3f0066bdac97a0526bbc5e4418a28459e604d
+          path: af
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with: { node-version: '22.12.0' }
+      - name: Install, apply the repair, build
+        working-directory: af
+        run: |
+          npm install --no-audit --no-fund
+          git apply --index ../trial/repair.patch
+          npm run build
+      - name: The whole suite
+        working-directory: af
+        run: node scripts/test-as-ci.mjs
+      - name: Test unforced (work in flight at stop)
+        if: always()
+        working-directory: af
+        run: node --test --test-timeout=600000 dist/test/stop-with-work-in-flight.test.js dist/test/stop-with-host-operations.test.js dist/test/conversation-routing.test.js
