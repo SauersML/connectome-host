@@ -13,7 +13,12 @@ jobs:
       fail-fast: false
       matrix:
         run:
-          - { name: kills in subagents, args: "--scale=0.02 --gib=0.5 --turns=24 --cycles=15 --moments=subagent --limit=60 --seed=31 --order=A,B,C --must=B,C", tail: "" }
+          - { name: large 1, args: "--scale=0.35 --gib=20 --turns=200 --cycles=2 --limit=600 --seed=1 --order=A,B,C --moments=start,chat,tool,compression,fork,subagent", tail: "" }
+          - { name: large 2, args: "--scale=0.35 --gib=20 --turns=200 --cycles=2 --limit=600 --seed=2 --order=B,C,A --moments=start,chat,tool,compression,fork,subagent", tail: "" }
+          - { name: large 3, args: "--scale=0.35 --gib=20 --turns=200 --cycles=2 --limit=600 --seed=3 --order=C,A,B --moments=start,chat,tool,compression,fork,subagent", tail: "" }
+          - { name: many kills 1, args: "--scale=0.02 --gib=0.5 --turns=24 --cycles=8 --limit=60 --seed=11 --order=A,B,C --moments=start,chat,tool,compression,fork,subagent --must=B,C", tail: "" }
+          - { name: many kills 2, args: "--scale=0.02 --gib=0.5 --turns=24 --cycles=8 --limit=60 --seed=12 --order=B,C,A --moments=start,chat,tool,compression,fork,subagent --must=B,C", tail: "" }
+          - { name: many kills 3, args: "--scale=0.02 --gib=0.5 --turns=24 --cycles=8 --limit=60 --seed=13 --order=C,A,B --moments=start,chat,tool,compression,fork,subagent --must=B,C", tail: "" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { path: host, persist-credentials: false }

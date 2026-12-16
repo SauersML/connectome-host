@@ -218,7 +218,7 @@ const model = createServer((request, response) => {
         const step = (forks.get(task) ?? 0) + 1; forks.set(task, step);
         content = textOf(`fork-note-${n}.`);
         if (step <= 2) call = [tool('look_up'), look()]; else if (step === 3) { call = [tool('return'), { result: textOf(`fork-result-${task}.`) }]; handed.add(`fork-result-${task}.`); }
-        hook.fork?.(step);
+        await hook.fork?.(step);
       } else {
         chats++;
         hook.window?.(text);
@@ -411,7 +411,7 @@ for (const build of order) {
           // agent-framework writes the fork's end first (recovery/dendrite-ended.json), then the host "completed", then the result. The third kind of kill waits for that first write.
           const ends = join(storeOf(data), 'recovery', 'dendrite-ended.json'), file = () => { try { return statSync(ends).ino; } catch { return 0; } };
           if (sub) hook = { fork: (at) => {
-            if (how === 'at work') { if (at >= 2) hit = true; return; }
+            if (how === 'at work') { if (at < 2) return; hit = true; return new Promise(() => {}); } // no answer any more: the kill comes clearly before the end
             if (at !== 3 || killing) return;
             const now = () => { killing = host.kill(); hit = true; };
             if (how === 'just after') { setTimeout(now, random() * 30); return; }
