@@ -1,0 +1,106 @@
+name: tmp-few2
+on:
+  push:
+    branches: ['tmp/refused-few2']
+permissions:
+  contents: read
+jobs:
+  refused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: probe, persist-credentials: false }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { repository: anima-research/connectome-host, ref: refs/tags/v0.31.0, path: host, persist-credentials: false }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with: { node-version: '22.12.0' }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: '1.4.3' }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: host
+      - name: context-manager 0.30.1 with pull requests 519 and 528
+        run: |
+          git clone -q -b v0.30.1 https://github.com/anima-research/context-manager cm
+          git -C cm fetch -q origin pull/519/head pull/528/head
+          git -C cm diff 861772c12a7f9bcdbc4f77c50b965874091b9418 ba4e26d1abd3aa4ed318a5e2100a7479e65ce18e -- src >519.patch
+          git -C cm diff 72f5d9ff66aae1577adda15aeb821b7ae22458b5 45ad5dfef407cecd0f20c1a75ebbaf5fb67ca342 -- src >528.patch
+          git -C cm apply --3way ../519.patch ../528.patch
+          (cd cm && npm ci --no-audit --no-fund && test -f dist/src/index.js && npm pack --ignore-scripts --pack-destination ..)
+          cd host && npm install --no-save --ignore-scripts --no-audit --no-fund ../animalabs-context-manager-0.30.1.tgz @animalabs/chronicle@0.8.1
+          grep -c overBudgetElideOldest node_modules/@animalabs/context-manager/dist/src/strategies/autobiographical.js
+      - name: Cases
+        working-directory: host
+        env:
+          SETTINGS: '{"compressionSourceOnlyFallback":true,"compressionSplitFallback":true,"compressionSplitPlaceholder":true,"carryStrandedSummaries":true,"compressionSplitMaxCallsPer10Min":100000}'
+          OTHER: '{"compressionSourceOnlyFallback":true,"compressionSplitFallback":true,"compressionSplitPlaceholder":true,"carryStrandedSummaries":true,"compressionSplitMaxCallsPer10Min":100000,"compressionFallbackModel":"claude-sonnet-4-6"}'
+          SMALL: '{"compressionSourceOnlyFallback":true,"compressionSplitFallback":true,"compressionSplitPlaceholder":true,"carryStrandedSummaries":true,"compressionSplitMaxCallsPer10Min":100000,"recentWindowTokens":25600,"targetChunkTokens":3600}'
+          HIDE: '{"overBudgetElideOldest":true}'
+          ROUND: '{"compressionSplitToolRoundPlaceholder":true}'
+        run: |
+          cp ../probe/few2.probe.ts .
+          for p in agent-framework context-manager membrane chronicle; do node -p "'$p ' + require('./node_modules/@animalabs/$p/package.json').version"; done
+          case_() { CASE="$1" bun few2.probe.ts >"$1.txt" 2>&1 || echo "=== $1: FAILED" >>"$1.txt"; }
+          BAD_N=12 KIND=tool case_ 20-12-refused-tools &
+          BAD_N=19 KIND=tool case_ 21-19-refused-tools &
+          BAD_N=19 case_ 22-19-refused-text &
+          BAD_N=19 KIND=tool EXTRA="$HIDE" case_ 23-19-refused-tools-leaving-out &
+          wait
+          ROWS=155 BAD_N=8 KIND=tool LATENCY=2000 AT_ONCE=1 case_ 24-over-from-the-start &
+          ROWS=155 BAD_N=8 KIND=tool LATENCY=2000 AT_ONCE=1 EXTRA="$HIDE" case_ 25-over-from-the-start-leaving-out &
+          BAD_N=19 KIND=tool EXTRA="$ROUND" case_ 26-19-refused-tools-round-placeholder &
+          BAD_N=19 KIND=tool SETTINGS="$OTHER" case_ 27-19-refused-tools-other-model &
+          wait
+          BUDGET=64000 MAX_TOKENS=16000 ROWS=160 BAD_N=8 KIND=tool EXTRA="$HIDE" case_ 28-small-leaving-out &
+          BUDGET=64000 MAX_TOKENS=16000 ROWS=160 BAD_N=8 KIND=tool case_ 29-small &
+          BAD_N=19 KIND=tool THEN="$OTHER" case_ 30-19-refused-tools-then-other-model &
+          EVERY=1 EXTRA="$HIDE" case_ 31-all-refused-leaving-out &
+          wait
+          export BUDGET=64000 MAX_TOKENS=16000 ROWS=640 ROW_REP=36 TAIL_ROWS=110 FOLLOW=24 KIND=tool SETTINGS="$SMALL"
+          BAD_N=1 case_ 50-small-1-refused &
+          BAD_N=2 case_ 51-small-2-refused &
+          BAD_N=3 case_ 52-small-3-refused &
+          BAD_N=5 case_ 53-small-5-refused &
+          wait
+          cat [0-9]*.txt | cut -c1-900
+  quota:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: probe, persist-credentials: false }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { repository: anima-research/connectome-host, ref: refs/tags/v0.31.0, path: host, persist-credentials: false }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with: { node-version: '22.12.0' }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: '1.4.3' }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: host
+      - name: context-manager 0.30.1 with pull requests 519 and 528
+        run: |
+          git clone -q -b v0.30.1 https://github.com/anima-research/context-manager cm
+          git -C cm fetch -q origin pull/519/head pull/528/head
+          git -C cm diff 861772c12a7f9bcdbc4f77c50b965874091b9418 ba4e26d1abd3aa4ed318a5e2100a7479e65ce18e -- src >519.patch
+          git -C cm diff 72f5d9ff66aae1577adda15aeb821b7ae22458b5 45ad5dfef407cecd0f20c1a75ebbaf5fb67ca342 -- src >528.patch
+          git -C cm apply --3way ../519.patch ../528.patch
+          (cd cm && npm ci --no-audit --no-fund && test -f dist/src/index.js && npm pack --ignore-scripts --pack-destination ..)
+          cd host && npm install --no-save --ignore-scripts --no-audit --no-fund ../animalabs-context-manager-0.30.1.tgz @animalabs/chronicle@0.8.1
+          grep -c overBudgetElideOldest node_modules/@animalabs/context-manager/dist/src/strategies/autobiographical.js
+      - name: Cases
+        working-directory: host
+        env:
+          SETTINGS: '{"compressionSourceOnlyFallback":true,"compressionSplitFallback":true,"compressionSplitPlaceholder":true,"carryStrandedSummaries":true,"compressionSplitMaxCallsPer10Min":100000}'
+          OTHER: '{"compressionSourceOnlyFallback":true,"compressionSplitFallback":true,"compressionSplitPlaceholder":true,"carryStrandedSummaries":true,"compressionSplitMaxCallsPer10Min":100000,"compressionFallbackModel":"claude-sonnet-4-6"}'
+          SMALL: '{"compressionSourceOnlyFallback":true,"compressionSplitFallback":true,"compressionSplitPlaceholder":true,"carryStrandedSummaries":true,"compressionSplitMaxCallsPer10Min":100000,"recentWindowTokens":25600,"targetChunkTokens":3600}'
+          HIDE: '{"overBudgetElideOldest":true}'
+          ROUND: '{"compressionSplitToolRoundPlaceholder":true}'
+        run: |
+          cp ../probe/few2.probe.ts .
+          for p in agent-framework context-manager membrane chronicle; do node -p "'$p ' + require('./node_modules/@animalabs/$p/package.json').version"; done
+          case_() { CASE="$1" bun few2.probe.ts >"$1.txt" 2>&1 || echo "=== $1: FAILED" >>"$1.txt"; }
+          ROWS=155 QUOTA_MIN=12 case_ 40-quota &
+          ROWS=155 QUOTA_MIN=12 EXTRA="$HIDE" case_ 41-quota-leaving-out &
+          ROWS=155 QUOTA_MIN=2 case_ 42-quota-short &
+          wait
+          cat [0-9]*.txt | cut -c1-900
