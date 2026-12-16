@@ -1,16 +1,16 @@
 diff --git a/changelog.d/wake-turn-cut-by-stop.fixed.md b/changelog.d/wake-turn-cut-by-stop.fixed.md
 new file mode 100644
-index 00000000..b90f30db
+index 00000000..679d3b48
 --- /dev/null
 +++ b/changelog.d/wake-turn-cut-by-stop.fixed.md
 @@ -0,0 +1,5 @@
-+- A resident whose turn an ordinary stop cuts off is woken once after the next
++- An agent whose turn an ordinary stop cuts off is woken once after the next
 +  start, in the channel it was speaking in, and told that the host stopped
-+  during its turn. Before, the message it was answering stayed unanswered until
-+  something else woke it. After a crash nobody is woken for it, and a turn
-+  started by that wake isn't started again if it is cut off too.
++  before its turn was finished. Before, the message it was answering stayed
++  unanswered until something else woke it. After a crash nobody is woken for
++  it, and a turn started by that wake isn't started again if it is cut off too.
 diff --git a/src/framework.ts b/src/framework.ts
-index 80f1622a..d6c76ed7 100644
+index 80f1622a..1db753e2 100644
 --- a/src/framework.ts
 +++ b/src/framework.ts
 @@ -5009,6 +5009,8 @@ export class AgentFramework {
@@ -36,7 +36,7 @@ index 80f1622a..d6c76ed7 100644
     * nudge), a re-armed turn's wait and count, and the redo stack. #627 is
 -   * about keeping a sleep and a self-wake across a restart. To pause and
 -   * resume one framework in place, use quiesce() and resume().
-+   * about keeping a sleep and a self-wake across a restart. A resident whose
++   * about keeping a sleep and a self-wake across a restart. An agent whose
 +   * running turn stop() cut off is woken once (wakeForStoppedTurns); after a
 +   * crash nobody is. To pause and resume one framework in place, use
 +   * quiesce() and resume().
@@ -47,28 +47,27 @@ index 80f1622a..d6c76ed7 100644
          speech: '',
          error: kind === 'shutdown' ? 'Framework shutting down' : 'Turn abandoned by operator quiesce',
        }, closes);
-+      if (kind === 'shutdown' && closes) this.noteStoppedTurn(agent.name, closes);
++      if (kind === 'shutdown') this.noteStoppedTurn(agent.name, closes?.locus ?? closes?.triggerChannel);
      }
      // Postmortem 2026-05-28 P2 #7: the abort is a terminal the inference log
      // must be able to attribute later.
-@@ -11613,6 +11619,57 @@ export class AgentFramework {
+@@ -11613,6 +11619,54 @@ export class AgentFramework {
      return unread;
    }
  
 +  /**
-+   * stop() cut this resident's turn off: note it, with the channel it was
++   * stop() cut this agent's turn off: note it, with the channel it was
 +   * speaking in, for the next start to wake it (wakeForStoppedTurns). Not a
 +   * turn since that wake with none completed: an agent that stops its host
 +   * in the turn it was woken for would otherwise be woken to do it again.
 +   */
-+  private noteStoppedTurn(agentName: string, turn: TurnRouting): void {
-+    if (this.wokenAfterStop.has(agentName) || !this.registry.untargetedRecipients().includes(agentName)) return;
++  private noteStoppedTurn(agentName: string, channel: Partial<ChannelRef> | undefined): void {
++    if (this.wokenAfterStop.has(agentName)) return;
 +    try {
 +      const data = this.store.getStateJson(FRAMEWORK_STATE_ID) ?? {};
 +      if (!isPlainRecord(data)) throw new Error(`${FRAMEWORK_STATE_ID} isn't a record (${shapeOf(data)})`);
-+      const channel = turn.locus ?? turn.triggerChannel;
-+      const noted = channel ? { serverId: channel.serverId, channelId: channel.channelId } : null;
-+      data.stoppedTurns = { ...(data.stoppedTurns as Record<string, ChannelRef | null> | undefined), [agentName]: noted };
++      const wake = channel?.channelId ? { channelId: channel.channelId, channelServerId: channel.serverId, addressed: true } : {};
++      data.stoppedTurns = { ...(data.stoppedTurns as object | undefined), [agentName]: wake };
 +      this.store.setStateJson(FRAMEWORK_STATE_ID, data);
 +    } catch (error) {
 +      console.error(`[wake] ${agentName}: the turn this stop cut off couldn't be noted, so the next start doesn't wake it:`, error);
@@ -76,9 +75,10 @@ index 80f1622a..d6c76ed7 100644
 +  }
 +
 +  /**
-+   * At boot, one wake for each resident whose turn the last stop() cut off,
-+   * and a line telling it so. The notes are cleared on disk first, so a start
-+   * or a turn that takes the process down isn't tried again.
++   * At boot, one wake for each agent whose turn the last stop() cut off, and
++   * a line telling it so. A run or a fork is gone by now and gets none. The
++   * notes are cleared on disk first, so a start or a turn that takes the
++   * process down isn't tried again.
 +   */
 +  private wakeForStoppedTurns(): void {
 +    try {
@@ -87,19 +87,16 @@ index 80f1622a..d6c76ed7 100644
 +      const { stoppedTurns, ...rest } = data;
 +      this.store.setStateJson(FRAMEWORK_STATE_ID, rest);
 +      this.store.sync();
-+      for (const [agentName, channel] of Object.entries(stoppedTurns as Record<string, ChannelRef | null>)) {
++      for (const [agentName, wake] of Object.entries(stoppedTurns as Record<string, Partial<InferenceRequest>>)) {
 +        const agent = this.agents.get(agentName);
 +        if (!agent) continue;
 +        this.wokenAfterStop.add(agentName);
 +        storeOwnRow(agent, 'user', [{
 +          type: 'text',
-+          text: `[${NOTICE_TAG.turnInterrupted}] The host stopped while your last turn was running, and has started again. ` +
-+            'That turn ended there: check what was still open, and go on from it.',
++          text: `[${NOTICE_TAG.turnInterrupted}] The host stopped before your last turn was finished, and has started again. ` +
++            'Check what was still open, and go on from it.',
 +        }], { system: true, kind: 'host-stopped' }, undefined, false);
-+        this.pendingRequests.push({
-+          agentName, reason: 'host-stopped', source: 'framework', timestamp: Date.now(),
-+          ...(channel ? { channelId: channel.channelId, channelServerId: channel.serverId } : { heartbeatTurn: true }),
-+        });
++        this.pendingRequests.push({ ...wake, agentName, reason: 'host-stopped', source: 'framework', timestamp: Date.now() });
 +      }
 +    } catch (error) {
 +      console.error('[wake] the turns the last stop cut off could not be read or cleared, so none is woken for:', error);
@@ -109,7 +106,7 @@ index 80f1622a..d6c76ed7 100644
    /**
     * Write the deferred-write record the importer read once it is done:
     * empty, or holding the writes it left for the next boot, in their order.
-@@ -37286,6 +37343,7 @@ export class AgentFramework {
+@@ -37286,6 +37340,7 @@ export class AgentFramework {
          this.exhaustionRewinds.set(name, 0);
        }
        if (name) this.turnRearms?.delete(name);
@@ -119,12 +116,12 @@ index 80f1622a..d6c76ed7 100644
        this.endStatedWaitRun(event.agentName as string);
 diff --git a/test/wake-turn-cut-by-stop.test.ts b/test/wake-turn-cut-by-stop.test.ts
 new file mode 100644
-index 00000000..e956f041
+index 00000000..a438190d
 --- /dev/null
 +++ b/test/wake-turn-cut-by-stop.test.ts
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,237 @@
 +/**
-+ * A turn that stop() cuts off. The next start wakes its resident once, in the
++ * A turn that stop() cuts off. The next start wakes its agent once, in the
 + * channel it was speaking in, and tells it that the host stopped. A crash
 + * leaves no note, so a turn that takes the process down isn't tried again,
 + * and neither is a turn cut off after that wake.
@@ -141,14 +138,14 @@ index 00000000..e956f041
 +import { GateModule, say, until, waitCall } from './helpers/dendrite.js';
 +import { jsonLines } from './helpers/json-lines.js';
 +
-+const NOTE = 'The host stopped while your last turn was running';
++const NOTE = 'The host stopped before your last turn was finished';
 +const ROOM = 'discord:g1:room';
 +const restartCall = (): NormalizedResponse =>
 +  createMockResponse([{ type: 'tool_use', id: 'call-restart', name: 'test--restart', input: {} }], 'tool_use');
-+const incoming = (text: string): ProcessEvent => ({
-+  type: 'mcpl:channel-incoming', serverId: 'chat', channelId: 'chat:dm:u-1', messageId: text,
++const incoming = (text: string, channelId = 'chat:dm:u-1', tag = 'chat:addressed'): ProcessEvent => ({
++  type: 'mcpl:channel-incoming', serverId: 'chat', channelId, messageId: text,
 +  author: { id: 'u-1', name: 'someone' }, content: [{ type: 'text', text }] as ContentBlock[],
-+  timestamp: new Date().toISOString(), tags: ['chat:addressed'], triggerInference: true,
++  timestamp: new Date().toISOString(), tags: [tag], triggerInference: true,
 +} as unknown as ProcessEvent);
 +const times = (text: string, part: string): number => text.split(part).length - 1;
 +
@@ -255,7 +252,7 @@ index 00000000..e956f041
 +    assert.deepEqual(await world.requestsOfStart(), [], 'the start after that asks for nothing');
 +  });
 +
-+  inWorld('is answered in the channel it was speaking in', async (world) => {
++  inWorld('is answered in the channel it was speaking in, though others talk elsewhere', async (world) => {
 +    const first = await world.boot([waitCall('a')], { connected: true });
 +    first.framework.start();
 +    world.send('are_you_there');
@@ -263,25 +260,10 @@ index 00000000..e956f041
 +    await first.framework.stop();
 +    assert.deepEqual(world.published(), []);
 +    const second = await world.boot([say('I am.')], { connected: true });
++    second.framework.pushEvent(incoming('nice weather', 'discord:g1:general', 'chat:ambient'));
 +    await second.framework.runUntilIdle();
 +    await second.framework.stop();
 +    assert.deepEqual(world.published(), [ROOM]);
-+  });
-+
-+  inWorld('speaks nowhere after the start if it had no channel', async (world) => {
-+    const first = await world.boot([waitCall('a')], { connected: true });
-+    first.tools.broadcastOn = 'tick';
-+    first.framework.start();
-+    first.framework.pushEvent({ type: 'tick' } as unknown as ProcessEvent);
-+    await until(() => first.tools.entered.has('a'), 'the tool to run');
-+    await first.framework.stop();
-+    const second = await world.boot([say('Where was I?')], { connected: true });
-+    (second.framework as unknown as { channelRegistry: { defaultPublishChannel: object } }).channelRegistry
-+      .defaultPublishChannel = { serverId: 'chat', channelId: ROOM };
-+    await second.framework.runUntilIdle();
-+    await second.framework.stop();
-+    assert.equal(second.requests().length, 1);
-+    assert.deepEqual(world.published(), []);
 +  });
 +
 +  inWorld('makes no loop when the agent stops its own host in it, and again in the turn it is woken for', async (world) => {
@@ -353,6 +335,14 @@ index 00000000..e956f041
 +    await second.framework.runUntilIdle();
 +    await second.framework.stop();
 +    assert.equal(second.requests().length, 1);
++  });
++
++  inWorld('is left alone if an operator had abandoned it', async (world) => {
++    const { framework } = await world.busy(incoming('are you there?'));
++    await framework.quiesce({ timeoutMs: 1_000, abandon: true });
++    await framework.resume();
++    await framework.stop();
++    assert.deepEqual(await world.requestsOfStart(), []);
 +  });
 +
 +  inWorld("wakes nobody when it is a subagent's", async (world) => {
