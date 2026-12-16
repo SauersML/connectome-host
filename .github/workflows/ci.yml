@@ -1,0 +1,32 @@
+name: CI
+on:
+  push:
+    branches: [tmp-restart-loss]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - uses: actions/checkout@v6
+        with:
+          repository: anima-research/agent-framework
+          ref: da58b431049ca4a7858497bd790b416b510e64de
+          path: af
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with: { node-version: 24 }
+      - name: Install, add the test, build
+        working-directory: af
+        run: |
+          git log -1 --format=%H
+          npm ci
+          cp ../trial/zz-restart-loss.test.ts test/
+          npm run build
+          npm run pretest
+      - name: What a stop and a start lose
+        working-directory: af
+        run: node --test --test-force-exit --test-timeout=120000 dist/test/zz-restart-loss.test.js
