@@ -185,25 +185,26 @@ let state = Number(option('seed', '1')) * 7919;
 const random = () => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; };
 const said = (text) => console.log(`${new Date().toISOString().slice(11, 19)} ${text}`);
 const until = async (what, check, limit = 60_000) => { for (const end = Date.now() + limit; Date.now() < end; await sleep(10)) { const got = await check(); if (got) return got; } throw new Error(`timed out after ${limit / 1000} s: ${what}`); };
-let served = 0, answers = 0, tools = 0, tasks = 0, spoken = 0, folds = 0, chats = 0, last = 0, open = 0, done = false, todo = { tools: 0, fork: false };
+let served = 0, answers = 0, tools = 0, tasks = 0, spoken = 0, folds = 0, forkFolds = 0, chats = 0, last = 0, open = 0, done = false, todo = { tools: 0, fork: false };
 let known = new Map(), forks = new Map(), odd = new Set(), hook = {}, slowTool = 0;
 const owner = new Map(), minted = [], trace = [];
+let refused = new Map(); // forks the host didn't start, or that ended without a result, with the words the agent got
 const LIMIT = Number(option('limit', '300')) * 1000;
 /** What the model was asked last and what the host said: every text here is made up. */
 const explain = (out) => { console.log(`--- the last requests\n${trace.slice(-28).join('\n')}\n--- the host's last words\n${readFileSync(out, 'utf8').slice(-3500)}\n---`); };
-const homeOf = (mark) => mark.startsWith('summary-') ? 'summaries' : owner.get(mark) ?? 'main', learn = (mark) => { if (!known.has(mark)) known.set(mark, homeOf(mark)); };
+const homeOf = (mark) => mark.startsWith('summary-') ? 'summaries' : owner.get(mark) ?? 'main', learn = (mark) => { if (!mark.startsWith('fork-summary-') && !known.has(mark)) known.set(mark, homeOf(mark)); };
 const model = createServer((request, response) => {
   const parts = [];
   open++;
   request.on('data', (part) => { parts.push(part); });
   request.on('end', async () => {
     const asked = JSON.parse(Buffer.concat(parts).toString()), n = ++served, text = JSON.stringify(asked.messages);
-    const fold = asked.model === 'zz-summary', task = [...text.matchAll(/Your intention for this stream: zz-task-(\d+)/g)].at(-1)?.[1];
+    const closing = JSON.stringify(asked.messages.at(-1)?.content ?? ''), forkFold = asked.model !== 'zz-summary' && /(?:~|Aim for about )\d+ tokens/.test(closing), fold = asked.model === 'zz-summary' || forkFold, task = [...text.matchAll(/Your intention for this stream: zz-task-(\d+)/g)].at(-1)?.[1];
     const tool = (end) => { const name = asked.tools?.map((one) => one.function?.name).find((one) => one?.endsWith(end)); if (!name) { odd.add(`no tool named ${end} was offered; the tools: ${asked.tools?.map((one) => one.function?.name).join(' ').slice(0, 300)}`); if (!task) { done = true; todo = { tools: 0, fork: false }; } } return name; };
     let content, call = null;
     for (const mark of text.match(TOKEN) ?? []) learn(mark);
     const look = () => { owner.set(`tool-result-${++tools}.`, task ? `zz-fork-${task}` : 'main'); return { n: tools, ...(slowTool && !task ? { ms: slowTool } : {}) }; };
-    if (fold) { folds++; minted.push(`summary-${n}.`); content = textOf(`summary-${n}.`); await hook.fold?.(`summary-${n}.`); } else {
+    if (forkFold) { forkFolds++; content = textOf(`fork-summary-${n}.`); } else if (fold) { folds++; minted.push(`summary-${n}.`); content = textOf(`summary-${n}.`); await hook.fold?.(`summary-${n}.`); } else {
       if (task) {
         owner.set(`fork-note-${n}.`, `zz-fork-${task}`);
         const step = (forks.get(task) ?? 0) + 1; forks.set(task, step);
@@ -213,6 +214,7 @@ const model = createServer((request, response) => {
       } else {
         chats++;
         hook.window?.(text);
+        for (const [, number, words] of text.matchAll(/\[Subagent 'zz-fork-(\d+)' failed[^\]]*\]((?:[^"\\]|\\.){0,900})/g)) refused.set(number, words.replace(/\\n/g, ' ').trim());
         content = textOf(`answer-${++answers}.`);
         if (todo.fork) { todo.fork = false; call = [tool('fork'), { name: `zz-fork-${++tasks}`, task: `zz-task-${tasks}` }]; }
         else if (todo.tools > 0) { todo.tools--; call = [tool('look_up'), look()]; hook.tool?.(tools); }
@@ -221,7 +223,7 @@ const model = createServer((request, response) => {
       }
     }
     const end4 = asked.messages.at(-1), short = (v) => (typeof v === 'string' ? v : JSON.stringify(v) ?? '').slice(0, 170).replace(/\n/g, ' ');
-    trace.push(`${new Date().toISOString().slice(11, 23)} ${n} ${fold ? 'compression' : task ? `fork ${task} step ${forks.get(task)}` : 'main'} ${asked.messages.length} messages, ${asked.tools?.length ?? 0} tools, last ${end4?.role}: ${short(end4?.content)} -> ${call?.[0] ?? 'text'} ${call ? short(call[1]) : ''}`);
+    trace.push(`${new Date().toISOString().slice(11, 23)} ${n} ${forkFold ? 'compression for a fork' : fold ? 'compression' : task ? `fork ${task} step ${forks.get(task)}` : 'main'} ${asked.messages.length} messages, ${asked.tools?.length ?? 0} tools, last ${end4?.role}: ${short(end4?.content).slice(0, 70)} ... ${(typeof end4?.content === 'string' ? end4.content : JSON.stringify(end4?.content) ?? '').slice(-120).replace(/\n/g, ' ')} -> ${call?.[0] ?? 'text'} ${call ? short(call[1]) : ''}`);
     const words = Math.round(text.length / 4), usage = { prompt_tokens: words, completion_tokens: 200, total_tokens: words + 200 };
     const calls = call?.[0] ? [{ index: 0, id: `call_${n}`, type: 'function', function: { name: call[0], arguments: JSON.stringify(call[1]) } }] : undefined;
     const end = calls ? 'tool_calls' : 'stop', id = { id: `r${n}`, created: 1, model: asked.model };
@@ -273,7 +275,7 @@ function launch(build, data) {
   const turn = async (plan = {}, limit = LIMIT) => {
     const at = Date.now(), mark = say(plan), task = plan.fork ? tasks + 1 : 0;
     await until(`the turn of ${mark}`, () => { alive(); return done && known.has(mark); }, limit);
-    if (task) await until(`the result of fork ${task}`, () => { alive(); return known.has(`fork-result-${task}.`); }, limit);
+    if (task) await until(`the result or the refusal of fork ${task}`, () => { alive(); return known.has(`fork-result-${task}.`) || refused.has(String(task)); }, limit);
     const took = Date.now() - at;
     await until('quiet', () => open === 0 && Date.now() - last > 150, limit);
     learn(`answer-${answers}.`); // another turn or a clean stop comes next, so it has to be kept
@@ -292,7 +294,7 @@ const dropCaches = () => { spawnSync('sync'); const { status: how } = spawnSync(
 
 // ---------------------------------------------------------------- one store for all
 const scale = Number(option('scale', '0.02')), turns = Number(option('turns', '200')), cycles = Number(option('cycles', '1')), order = option('order', 'A,B,C').split(',');
-const reset = () => { known = new Map(); forks = new Map(); slowTool = 0; odd = new Set(); hook = {}; todo = { tools: 0, fork: false }; };
+const reset = () => { known = new Map(); forks = new Map(); refused = new Map(); slowTool = 0; odd = new Set(); hook = {}; todo = { tools: 0, fork: false }; };
 const seedData = join(base, 'seed');
 mkdirSync(seedData);
 let host = launch('A', seedData);
@@ -344,11 +346,11 @@ for (const build of order) {
     sees(wrong, 'second start');
     await host.turn(); row.secondFirstAnswer = s1(Date.now() - host.began - 150);
     row.startPause = s1(Math.max(0, ...host.pauses(host.began))); row.startHighest = gb(host.highest());
-    const from = Date.now(), foldsBefore = folds, mintedBefore = minted.length, took = [], every = Math.max(4, Math.floor(turns / 4));
+    const from = Date.now(), foldsBefore = folds, forkFoldsBefore = forkFolds, mintedBefore = minted.length, took = [], every = Math.max(4, Math.floor(turns / 4));
     for (let i = 1; i <= turns; i++) took.push(await host.turn({ tools: i % 4, fork: i % every === 0 }));
     await sleep(3000);
     const work = host.pauses(from);
-    Object.assign(row, { turns, compressions: folds - foldsBefore, forks: forks.size, turnMiddle: s1(middle(took)), turnSlowest: s1(Math.max(...took)), workPause: s1(Math.max(0, ...work)), pausesOver1s: work.filter((ms) => ms > 1000).length, pausedInAll: s1(work.reduce((a, b) => a + b, 0)), worked: s1(Date.now() - from), highest: gb(host.highest()), rest: gb(host.rest()) });
+    Object.assign(row, { turns, compressions: folds - foldsBefore, forkCompressions: forkFolds - forkFoldsBefore, forks: forks.size, turnMiddle: s1(middle(took)), turnSlowest: s1(Math.max(...took)), workPause: s1(Math.max(0, ...work)), pausesOver1s: work.filter((ms) => ms > 1000).length, pausedInAll: s1(work.reduce((a, b) => a + b, 0)), worked: s1(Date.now() - from), highest: gb(host.highest()), rest: gb(host.rest()) });
     // A crowd: 133 messages that arrive at once at a running agent. The framework gathers them, so this is not 133 single rows.
     await sleep(5000);
     const burst = Date.now(), restBefore = host.rest(), many = Array.from({ length: 133 }, () => host.say());
@@ -359,7 +361,9 @@ for (const build of order) {
     row.burstPause = s1(Math.max(0, ...host.pauses(burst))); row.burstHighest = gb(host.highestSince(burst)); row.burstRise = gb(host.highestSince(burst) - restBefore);
     how = await host.stop(); if (how !== 0) wrong('clean stop after the work', String(how));
     if (!row.compressions) wrong('premise', 'no compression came');
-    if (!row.forks) wrong('premise', 'no fork came');
+    row.refused = refused.size; row.refusals = [...refused].map(([n, words]) => `fork ${n}: ${words.slice(0, 420)}`);
+    if (!row.forks && !row.refused) wrong('premise', 'no fork came');
+    for (const [n, words] of refused) if (!/didn't start, so nothing ran/.test(words)) wrong('the work', `fork ${n} started and gave no result: ${words.slice(0, 400)}`);
     row.counts = check(data, 'after the work', 'whole');
     // 3: summaries handed out, stored and shown to the model again.
     const given = minted.slice(mintedBefore), stored = new Set(row.counts?.stored ?? []);
@@ -367,12 +371,12 @@ for (const build of order) {
     if (row.counts) delete row.counts.stored;
     if (row.summaries.stored < row.summaries.given) wrong('after the work', `${row.summaries.given} summaries were given, ${row.summaries.stored} are stored`);
     if (!row.summaries.shown) wrong('premise', 'no new summary was shown to the model again');
-    for (const kind of ['made-up message in main', 'answer in main', 'tool-result in main', 'tool-result in zz-fork-N', 'fork-note in zz-fork-N', 'fork-result in main', 'summary in summaries']) if (!row.counts?.home[kind]) wrong('premise', `no ${kind} was checked`);
+    for (const kind of ['made-up message in main', 'answer in main', 'tool-result in main', 'tool-result in zz-fork-N', 'fork-note in zz-fork-N', 'fork-result in main', 'summary in summaries']) if (!row.counts?.home[kind] && (row.forks || !kind.includes('fork'))) wrong('premise', `no ${kind} was checked`);
     // Controls: the check must notice each of these, or it proves nothing.
     const later = JSON.parse(child('--read', build, clone(storeOf(made), 'look'), before, 'again', marks, '').at(-1)).problems.join('; ');
-    if (!/missing: /.test(later) || ['made-up message', 'tool-result', 'answer', 'fork-note', 'fork-result', 'summary'].some((kind) => !later.includes(`${kind} (first`))) wrong('control', `a store without the work was not noticed: ${later || 'no problem found'}`);
+    if (!/missing: /.test(later) || ['made-up message', 'tool-result', 'answer', 'fork-note', 'fork-result', 'summary'].some((kind) => (row.forks || !kind.includes('fork')) && !later.includes(`${kind} (first`))) wrong('control', `a store without the work was not noticed: ${later || 'no problem found'}`);
     const inMain = [...known.keys()].filter((mark) => mark.startsWith('answer-')), note = [...known.keys()].filter((mark) => mark.startsWith('fork-note-')).at(-1), before4 = Math.max(0, inMain.length - 12);
-    for (const [what, rule, mark = '', home = ''] of [['message', /^1 old messages are missing/], ['summary', /^1 old summaries have other content/], ['text', /missing: 1 answer/, inMain[before4], 'main'], ['text', /missing: 1 fork-note/, note, homeOf(note)]]) {
+    for (const [what, rule, mark = '', home = ''] of [['message', /^1 old messages are missing/], ['summary', /^1 old summaries have other content/], ['text', /missing: 1 answer/, inMain[before4], 'main'], ...(note ? [['text', /missing: 1 fork-note/, note, homeOf(note)]] : [])]) {
       const spoiled = clone(storeOf(data), 'spoiled'); child('--spoil', build, spoiled, what, mark, home);
       const got = JSON.parse(child('--read', build, spoiled, before, 'again', marks, '').at(-1)).problems;
       if (!got.some((p) => rule.test(p))) wrong('control', `a spoiled ${what} ${mark} was not noticed: ${got.join('; ') || 'no problem found'}`);
@@ -390,18 +394,19 @@ for (const build of order) {
           await host.answers();
           // Odd rounds kill inside the thing itself, even ones right after its end, while the host stores the result.
           const inside = cycle % 2 === 1, toolLog = () => existsSync(join(base, 'tool.log')) ? readFileSync(join(base, 'tool.log'), 'utf8').split('\n') : [], step = 1 + Math.floor(random() * 3);
-          let hit = false, call = 0, summary = '';
+          let hit = false, call = 0, summary = '', no = refused.size;
           if (moment === 'chat') hook = { chat: () => { hit = true; } };
           if (moment === 'tool') { slowTool = inside ? 5000 : 40; hook = { tool: (n) => { call ||= n; } }; }
           if (moment === 'compression') hook = { fold: (mark) => { if (hit) return; hit = true; summary = mark; if (inside) return new Promise(() => {}); } };
           if (moment === 'fork') hook = { fork: (at) => { if (at >= step) hit = true; } };
           if (moment === 'compression') for (let i = 0; i < 60 && !hit; i++) { const at = chats; host.say({ tools: i % 3 }); await until('an answer or a compression', () => hit || (done && chats > at), 300_000); if (!hit) await sleep(40); }
-          else { host.say({ tools: moment === 'tool' ? 2 : 0, fork: moment === 'fork' }); await until(where, () => moment === 'tool' ? hit = call > 0 && toolLog().includes(`${call} ${inside ? 'start' : 'end'}`) : hit, LIMIT); }
-          if (!hit) wrong(where, 'the moment never came');
+          else { host.say({ tools: moment === 'tool' ? 2 : 0, fork: moment === 'fork' }); await until(where, () => moment === 'tool' ? hit = call > 0 && toolLog().includes(`${call} ${inside ? 'start' : 'end'}`) : hit || (moment === 'fork' && refused.size > no), LIMIT); }
+          const turnedDown = !hit && refused.size > no;
+          if (!hit && !turnedDown) wrong(where, 'the moment never came');
           await sleep(random() * (inside && moment === 'tool' ? 400 : 120));
           const killed = await host.kill();
           if (moment === 'tool' && inside && toolLog().includes(`${call} end`)) wrong(where, 'the tool had ended before the kill');
-          landed = { round: cycle, moment, inside, ...(moment === 'fork' ? { step } : {}), ...(summary ? { summary } : {}) };
+          landed = { round: cycle, moment, inside, ...(moment === 'fork' ? turnedDown ? { refused: true } : { step } : {}), ...(summary ? { summary } : {}) };
           if (killed !== 'SIGKILL') wrong(where, `the host had ended by itself with ${killed}`);
         }
         hook = {}; slowTool = 0;
@@ -422,16 +427,18 @@ for (const build of order) {
         if (row.afterKills) delete row.afterKills.stored;
       } catch (e) { hook = {}; slowTool = 0; await host.kill(); wrong(where, `the host doesn't start or work: ${e.message.slice(0, 700)}`); explain(host.out); }
     }
+    row.killsInForks = (row.landed ?? []).filter((one) => one.moment === 'fork' && !one.refused).length;
+    if (cycles && row.forks && !row.killsInForks) wrong('premise', 'no kill landed in a fork');
     for (const one of odd) wrong('premise', one);
   } catch (e) { await host.kill(); wrong('the run', e.message.slice(0, 900)); explain(host.out); }
-  row.everything = row.problems.length ? 'NO' : 'yes';
+  row.everything = row.problems.length ? 'NO' : row.forks ? 'yes' : 'yes, but no fork could start';
   console.log(`ROW ${JSON.stringify({ scale, seed: option('seed', '1'), order: order.join(''), ...row })}`);
 }
-const cols = [['build', 'build'], ['cold start, answers after, s', 'coldUp'], ['first answer, s', 'coldFirstAnswer'], ['second start, s', 'secondUp'], ['first answer, s', 'secondFirstAnswer'], ['highest memory at the start, GB', 'startHighest'], ['highest in all, GB', 'highest'], ['longest pause at the start, s', 'startPause'], ['longest pause at work, s', 'workPause'], ['a turn, middle, s', 'turnMiddle'], ['133 messages arriving at once: longest pause, s', 'burstPause'], ['memory then, GB', 'burstHighest'], ['compressions', 'compressions'], ['kills', 'kills'], ['everything still there', 'everything']];
+const cols = [['build', 'build'], ['cold start, answers after, s', 'coldUp'], ['first answer, s', 'coldFirstAnswer'], ['second start, s', 'secondUp'], ['first answer, s', 'secondFirstAnswer'], ['highest memory at the start, GB', 'startHighest'], ['highest in all, GB', 'highest'], ['longest pause at the start, s', 'startPause'], ['longest pause at work, s', 'workPause'], ['a turn, middle, s', 'turnMiddle'], ['133 messages arriving at once: longest pause, s', 'burstPause'], ['memory then, GB', 'burstHighest'], ['compressions', 'compressions'], ['forks that ran', 'forks'], ['forks refused at work', 'refused'], ['kills', 'kills'], ['of them in a fork', 'killsInForks'], ['everything still there', 'everything']];
 if (binaries.B && binaries.C && binaries.B === binaries.C) { console.log('C: runs the same chronicle as B'); process.exitCode = 1; }
 const table = [`| ${cols.map(([t]) => t).join(' | ')} |`, `|${cols.map(() => '---|').join('')}`, ...rows.map((r) => `| ${cols.map(([, k]) => r[k] ?? '-').join(' | ')} |`)].join('\n');
 console.log(table);
-for (const r of rows) for (const p of r.problems) console.log(`${r.build}: ${p}`);
+for (const r of rows) { for (const p of r.problems) console.log(`${r.build}: ${p}`); for (const p of r.refusals ?? []) console.log(`${r.build} refused ${p}`); }
 if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, `${table}\n\n${rows.flatMap((r) => r.problems.map((p) => `- ${r.build}: ${p}`)).join('\n')}\n`);
 console.log('SIGKILL keeps what the system already has: this says nothing about a power cut.');
 process.exit(process.exitCode || rows.some((r) => r.problems.length) ? 1 : 0);
