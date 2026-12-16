@@ -187,7 +187,10 @@ const said = (text) => console.log(`${new Date().toISOString().slice(11, 19)} ${
 const until = async (what, check, limit = 60_000) => { for (const end = Date.now() + limit; Date.now() < end; await sleep(10)) { const got = await check(); if (got) return got; } throw new Error(`timed out after ${limit / 1000} s: ${what}`); };
 let served = 0, answers = 0, tools = 0, tasks = 0, spoken = 0, folds = 0, chats = 0, last = 0, open = 0, done = false, todo = { tools: 0, fork: false };
 let known = new Map(), forks = new Map(), odd = new Set(), hook = {}, slowTool = 0;
-const owner = new Map(), minted = [];
+const owner = new Map(), minted = [], trace = [];
+const LIMIT = Number(option('limit', '300')) * 1000;
+/** What the model was asked last and what the host said: every text here is made up. */
+const explain = (out) => { console.log(`--- the last requests\n${trace.slice(-28).join('\n')}\n--- the host's last words\n${readFileSync(out, 'utf8').slice(-3500)}\n---`); };
 const homeOf = (mark) => mark.startsWith('summary-') ? 'summaries' : owner.get(mark) ?? 'main', learn = (mark) => { if (!known.has(mark)) known.set(mark, homeOf(mark)); };
 const model = createServer((request, response) => {
   const parts = [];
@@ -217,6 +220,8 @@ const model = createServer((request, response) => {
         hook.chat?.();
       }
     }
+    const end4 = asked.messages.at(-1), short = (v) => (typeof v === 'string' ? v : JSON.stringify(v) ?? '').slice(0, 170).replace(/\n/g, ' ');
+    trace.push(`${new Date().toISOString().slice(11, 23)} ${n} ${fold ? 'compression' : task ? `fork ${task} step ${forks.get(task)}` : 'main'} ${asked.messages.length} messages, ${asked.tools?.length ?? 0} tools, last ${end4?.role}: ${short(end4?.content)} -> ${call?.[0] ?? 'text'} ${call ? short(call[1]) : ''}`);
     const words = Math.round(text.length / 4), usage = { prompt_tokens: words, completion_tokens: 200, total_tokens: words + 200 };
     const calls = call?.[0] ? [{ index: 0, id: `call_${n}`, type: 'function', function: { name: call[0], arguments: JSON.stringify(call[1]) } }] : undefined;
     const end = calls ? 'tool_calls' : 'stop', id = { id: `r${n}`, created: 1, model: asked.model };
@@ -265,7 +270,7 @@ function launch(build, data) {
   };
   const say = (plan = {}) => { todo = { tools: plan.tools ?? 0, fork: plan.fork ?? false }; done = false; const mark = `made-up message-${++spoken}.`; socket.write(`${JSON.stringify({ type: 'text', content: textOf(mark) })}\n`); return mark; };
   /** One message, its tool calls, its fork if there is one, and the last answer. */
-  const turn = async (plan = {}, limit = 300_000) => {
+  const turn = async (plan = {}, limit = LIMIT) => {
     const at = Date.now(), mark = say(plan), task = plan.fork ? tasks + 1 : 0;
     await until(`the turn of ${mark}`, () => { alive(); return done && known.has(mark); }, limit);
     if (task) await until(`the result of fork ${task}`, () => { alive(); return known.has(`fork-result-${task}.`); }, limit);
@@ -277,7 +282,7 @@ function launch(build, data) {
   const kill = async () => { child.kill('SIGKILL'); const how = await gone; socket?.destroy(); return how; };
   const stop = async () => { socket.write(`${JSON.stringify({ type: 'shutdown' })}\n`); const how = await Promise.race([gone, sleep(180_000).then(() => 'nothing after 180 s')]); if (how !== 0) await kill(); socket.destroy(); return how; };
   const pauses = (from, to = Infinity) => readFileSync(meter, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter(([at]) => at >= from && at <= to).map(([, ms]) => ms);
-  return { began, answers: answersNow, say, turn, kill, stop, pauses, highest: () => Math.max(highest, status(child.pid, 'VmHWM')), rest: () => status(child.pid, 'VmRSS'), highestSince: (from) => Math.max(0, ...samples.filter(([at]) => at >= from).map(([, x]) => x)), alive };
+  return { began, out: `${data}.out`, answers: answersNow, say, turn, kill, stop, pauses, highest: () => Math.max(highest, status(child.pid, 'VmHWM')), rest: () => status(child.pid, 'VmRSS'), highestSince: (from) => Math.max(0, ...samples.filter(([at]) => at >= from).map(([, x]) => x)), alive };
 }
 const storeOf = (data) => { const at = join(data, 'sessions'), all = readdirSync(at).filter((one) => existsSync(join(at, one, 'records.log'))); if (all.length !== 1) throw new Error(`one session expected, not ${all}`); return join(at, all[0]); };
 let copies = 0;
@@ -391,7 +396,7 @@ for (const build of order) {
           if (moment === 'compression') hook = { fold: (mark) => { if (hit) return; hit = true; summary = mark; if (inside) return new Promise(() => {}); } };
           if (moment === 'fork') hook = { fork: (at) => { if (at >= step) hit = true; } };
           if (moment === 'compression') for (let i = 0; i < 60 && !hit; i++) { const at = chats; host.say({ tools: i % 3 }); await until('an answer or a compression', () => hit || (done && chats > at), 300_000); if (!hit) await sleep(40); }
-          else { host.say({ tools: moment === 'tool' ? 2 : 0, fork: moment === 'fork' }); await until(where, () => moment === 'tool' ? hit = call > 0 && toolLog().includes(`${call} ${inside ? 'start' : 'end'}`) : hit, 300_000); }
+          else { host.say({ tools: moment === 'tool' ? 2 : 0, fork: moment === 'fork' }); await until(where, () => moment === 'tool' ? hit = call > 0 && toolLog().includes(`${call} ${inside ? 'start' : 'end'}`) : hit, LIMIT); }
           if (!hit) wrong(where, 'the moment never came');
           await sleep(random() * (inside && moment === 'tool' ? 400 : 120));
           const killed = await host.kill();
@@ -415,10 +420,10 @@ for (const build of order) {
         const stopped = await host.stop(); if (stopped !== 0) wrong(`clean stop after a ${where}`, String(stopped));
         row.afterKills = check(data, `after a ${where}, a start, a turn and a clean stop`, 'whole');
         if (row.afterKills) delete row.afterKills.stored;
-      } catch (e) { hook = {}; slowTool = 0; await host.kill(); wrong(where, `the host doesn't start or work: ${e.message.slice(0, 700)}`); }
+      } catch (e) { hook = {}; slowTool = 0; await host.kill(); wrong(where, `the host doesn't start or work: ${e.message.slice(0, 700)}`); explain(host.out); }
     }
     for (const one of odd) wrong('premise', one);
-  } catch (e) { await host.kill(); wrong('the run', e.message.slice(0, 900)); }
+  } catch (e) { await host.kill(); wrong('the run', e.message.slice(0, 900)); explain(host.out); }
   row.everything = row.problems.length ? 'NO' : 'yes';
   console.log(`ROW ${JSON.stringify({ scale, seed: option('seed', '1'), order: order.join(''), ...row })}`);
 }

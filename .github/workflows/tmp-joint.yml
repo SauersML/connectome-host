@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         run:
-          - { name: small, args: "--scale=0.02 --gib=0.5 --turns=24 --cycles=2 --seed=1 --order=A,B,C" }
+          - { name: small, args: "--scale=0.02 --gib=0.5 --turns=24 --cycles=2 --limit=60 --seed=1 --order=A,B,C" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { path: host, persist-credentials: false }
