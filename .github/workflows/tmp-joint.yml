@@ -8,14 +8,17 @@ jobs:
   joint:
     name: ${{ matrix.run.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         run:
-          - { name: large 1, args: "--scale=0.175 --gib=10 --turns=200 --cycles=2 --limit=600 --seed=1 --order=A,B,C --moments=start,chat,tool,compression,fork,subagent", tail: "" }
-          - { name: large 2, args: "--scale=0.175 --gib=10 --turns=200 --cycles=2 --limit=600 --seed=2 --order=B,C,A --moments=start,chat,tool,compression,fork,subagent", tail: "" }
-          - { name: large 3, args: "--scale=0.175 --gib=10 --turns=200 --cycles=2 --limit=600 --seed=3 --order=C,A,B --moments=start,chat,tool,compression,fork,subagent", tail: "" }
+          - { name: control 1, args: "--scale=0.175 --gib=10 --turns=200 --cycles=0 --starts=3 --limit=600 --seed=1 --order=B,D,C", tail: "" }
+          - { name: control 2, args: "--scale=0.175 --gib=10 --turns=200 --cycles=0 --starts=3 --limit=600 --seed=2 --order=D,C,B", tail: "" }
+          - { name: control 3, args: "--scale=0.175 --gib=10 --turns=200 --cycles=0 --starts=3 --limit=600 --seed=3 --order=C,B,D", tail: "" }
+          - { name: control 4, args: "--scale=0.175 --gib=10 --turns=200 --cycles=0 --starts=3 --limit=600 --seed=4 --order=B,C,D", tail: "" }
+          - { name: control 5, args: "--scale=0.175 --gib=10 --turns=200 --cycles=0 --starts=3 --limit=600 --seed=5 --order=C,D,B", tail: "" }
+          - { name: control 6, args: "--scale=0.175 --gib=10 --turns=200 --cycles=0 --starts=3 --limit=600 --seed=6 --order=D,B,C", tail: "" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { path: host, persist-credentials: false }
@@ -25,6 +28,8 @@ jobs:
         with: { repository: anima-research/context-manager, ref: 72f5d9ff66aae1577adda15aeb821b7ae22458b5, path: cm, persist-credentials: false }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { repository: SauersML/chronicle, ref: tmp/joint-1216, path: chronicle, persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { repository: anima-research/chronicle, ref: 4e572fc5b07b37c4f1b3a219bd61c33c581caa7b, path: chronicle-base, persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with: { node-version: '24' }
       - run: node --check host/tmp-joint/joint.mjs
@@ -38,6 +43,10 @@ jobs:
         working-directory: chronicle
       - run: npm run build
         working-directory: chronicle
+      - run: npm ci --no-audit --no-fund
+        working-directory: chronicle-base
+      - run: npm run build
+        working-directory: chronicle-base
       - name: Three builds side by side, and a disk for the stores
         run: python3 host/tmp-joint/setup.py
       - name: The same script on each

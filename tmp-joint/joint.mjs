@@ -321,7 +321,7 @@ function launch(build, data) {
   const kill = async () => { child.kill('SIGKILL'); const how = await gone; socket?.destroy(); return how; };
   const stop = async () => { socket.write(`${JSON.stringify({ type: 'shutdown' })}\n`); const how = await Promise.race([gone, sleep(180_000).then(() => 'nothing after 180 s')]); if (how !== 0) await kill(); socket.destroy(); return how; };
   const pauses = (from, to = Infinity) => readFileSync(meter, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter(([at]) => at >= from && at <= to).map(([, ms]) => ms);
-  return { began, out: `${data}.out`, answers: answersNow, say, turn, kill, stop, pauses, highest: () => Math.max(highest, status(child.pid, 'VmHWM')), rest: () => status(child.pid, 'VmRSS'), highestSince: (from) => Math.max(0, ...samples.filter(([at]) => at >= from).map(([, x]) => x)), alive };
+  return { began, out: `${data}.out`, answers: answersNow, say, turn, kill, stop, pauses, highest: () => Math.max(highest, status(child.pid, 'VmHWM')), rest: () => status(child.pid, 'VmRSS'), samples: (from) => samples.filter(([at]) => at >= from), pausesAt: (from) => readFileSync(meter, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter(([at]) => at >= from), highestSince: (from) => Math.max(0, ...samples.filter(([at]) => at >= from).map(([, x]) => x)), alive };
 }
 const storeOf = (data) => { const at = join(data, 'sessions'), all = readdirSync(at).filter((one) => existsSync(join(at, one, 'records.log'))); if (all.length !== 1) throw new Error(`one session expected, not ${all}`); return join(at, all[0]); };
 let copies = 0;
@@ -376,6 +376,13 @@ for (const build of order) {
     await host.turn(); row.coldFirstAnswer = s1(Date.now() - host.began - 150);
     row.coldPause = s1(Math.max(0, ...host.pauses(host.began))); row.coldHighest = gb(host.highest());
     let how = await host.stop(); if (how !== 0) wrong('clean stop after the cold start', String(how));
+    row.moreUp = []; row.morePause = [];
+    for (let i = Number(option('starts', '0')); i > 0; i--) {
+      host = launch(build, data);
+      row.moreUp.push(s1(await host.answers())); await host.turn();
+      row.morePause.push(s1(Math.max(0, ...host.pauses(host.began))));
+      how = await host.stop(); if (how !== 0) wrong('clean stop after one more start', String(how));
+    }
 
     host = launch(build, data);
     const usual = await host.answers(), up = Date.now();
@@ -384,9 +391,18 @@ for (const build of order) {
     await host.turn(); row.secondFirstAnswer = s1(Date.now() - host.began - 150);
     row.startPause = s1(Math.max(0, ...host.pauses(host.began))); row.startHighest = gb(host.highest());
     const from = Date.now(), foldsBefore = folds, forkFoldsBefore = forkFolds, mintedBefore = minted.length, took = [], every = Math.max(4, Math.floor(turns / 4));
-    for (let i = 1; i <= turns; i++) took.push(await host.turn({ tools: i % 4, fork: i % every === 0 }));
+    const log = [];
+    for (let i = 1; i <= turns; i++) { const at = Date.now(), n = folds; took.push(await host.turn({ tools: i % 4, fork: i % every === 0 })); log.push({ turn: i, at, tools: i % 4, fork: i % every === 0, took: took.at(-1), folds: folds - n }); }
     await sleep(3000);
     const work = host.pauses(from);
+    // Where the peak, the long pauses and the slow turns fall: [turn, tools, fork?, compressions, seconds into the turn, value].
+    const during = (at, value) => { const t = log.findLast((one) => one.at <= at) ?? log[0]; return [t.turn, t.tools, t.fork, t.folds, s1(at - t.at), value]; };
+    const top = [...host.samples(from)].sort((a, b) => b[1] - a[1])[0], perTurn = new Map();
+    for (const [at, x] of host.samples(from)) { const t = during(at, 0)[0]; if (x > (perTurn.get(t) ?? [0, 0])[1]) perTurn.set(t, [at, x]); }
+    row.topAt = top && during(top[0], gb(top[1]));
+    row.topTurns = [...perTurn.values()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([at, x]) => during(at, gb(x)));
+    row.longPauses = [...host.pausesAt(from)].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([at, ms]) => during(at, s1(ms)));
+    row.slowTurns = log.filter((one) => one.took > 5000).map((one) => [one.turn, one.tools, one.fork, one.folds, s1(one.took)]);
     Object.assign(row, { turns, compressions: folds - foldsBefore, forkCompressions: forkFolds - forkFoldsBefore, forks: forks.size, turnMiddle: s1(middle(took)), turnSlowest: s1(Math.max(...took)), workPause: s1(Math.max(0, ...work)), pausesOver1s: work.filter((ms) => ms > 1000).length, pausedInAll: s1(work.reduce((a, b) => a + b, 0)), worked: s1(Date.now() - from), highest: gb(host.highest()), rest: gb(host.rest()) });
     // A crowd: 133 messages that arrive at once at a running agent. The framework gathers them, so this is not 133 single rows.
     await sleep(5000);
@@ -493,7 +509,7 @@ for (const build of order) {
     row.forkKills = {}; for (const one of row.landed ?? []) if (one.fork) { const k = `${one.moment === 'subagent' ? 'subagent ' : ''}${one.how}: ${one.outcome ?? 'the host did not come back'}`; row.forkKills[k] = (row.forkKills[k] ?? 0) + 1; }
     row.killsInSubagents = (row.landed ?? []).filter((one) => one.moment === 'subagent' && !one.refused).length;
     if (cycles && moments.includes('subagent') && !row.killsInSubagents) wrong('premise', 'no kill landed in a subagent');
-    row.titles = titles; if (build === 'C' && binaries.B && binaries.B === binaries.C) wrong('premise', 'C runs the same chronicle as B');
+    row.titles = titles; if (build === 'C' && binaries.B && binaries.B === binaries.C) wrong('premise', 'C runs the same chronicle as B'); if (build === 'C' && binaries.D && binaries.D === binaries.C) wrong('premise', 'C runs the same chronicle as D');
     if (cycles && moments.includes('fork') && row.forks && !row.killsInForks) wrong('premise', 'no kill landed in a fork');
     for (const one of odd) wrong('premise', one);
   } catch (e) { await host.kill(); wrong('the run', e.message.slice(0, 900)); explain(host.out); }

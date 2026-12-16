@@ -1,5 +1,5 @@
 """Makes the builds side by side and a disk whose copies share their blocks. Nothing is deleted: what is replaced is moved aside.
-A = connectome-host 0.32.0 from npm with the packages it installs; B = A with the source of the joined PRs of three repos; C = B with the chronicle built here."""
+A = connectome-host 0.32.0 from npm with the packages it installs; B = A with the source of the joined PRs of three repos; C = B with the chronicle built here; D = B with the unchanged release's source of chronicle, built here in the same way."""
 import hashlib, json, os, shutil, subprocess, sys
 
 TOP = os.getcwd()
@@ -42,15 +42,15 @@ for d, tree in (('af', '54aa4706a4fffbae61c76d11f63a49f9fab5eb40'), ('cm', 'da66
 os.makedirs(OUT + '/A')
 json.dump({'name': 'a', 'private': True, 'dependencies': {'@animalabs/connectome-host': '0.32.0'}}, open(OUT + '/A/package.json', 'w'))
 sh('bun', 'install', '--linker', 'hoisted', cwd=OUT + '/A')
-for b, source in (('B', 'A'), ('C', 'B')):
+for b, source in (('B', 'A'), ('D', 'B'), ('C', 'B')):
     sh('cp', '-a', f'{OUT}/{source}', f'{OUT}/{b}')
     if b == 'B':
         swap(b, 'agent-framework', TOP + '/af', ['src', 'package.json'])
         swap(b, 'context-manager', TOP + '/cm', ['src', 'package.json'])
         swap(b, 'connectome-host', TOP + '/host', ['src', 'scripts', 'recipes', 'docs', 'tsconfig.json', 'package.json'])
     else:
-        swap(b, 'chronicle', TOP + '/chronicle', ['index.js', 'index.d.ts', 'package.json', 'chronicle.linux-x64-gnu.node'])
-for b in 'ABC':
+        swap(b, 'chronicle', TOP + ('/chronicle' if b == 'C' else '/chronicle-base'), ['index.js', 'index.d.ts', 'package.json', 'chronicle.linux-x64-gnu.node'])
+for b in 'ABCD':
     found = {}
     for r, ds, fs in os.walk(f'{OUT}/{b}/node_modules'):
         if os.path.basename(r) == '@animalabs':
