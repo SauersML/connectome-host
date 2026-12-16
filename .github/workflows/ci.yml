@@ -52,6 +52,7 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           git apply --index ../trial/repair.patch
+          git apply --index ../trial/known-red.patch # #1110: a test that is red on main
           npm run build
       - name: The whole suite
         working-directory: af
