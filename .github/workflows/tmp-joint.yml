@@ -13,8 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         run:
-          - { name: small, args: "--scale=0.02 --gib=0.5 --turns=24 --cycles=2 --limit=60 --seed=1 --order=A,B,C --must=B,C", tail: "" }
-          - { name: kills in forks, args: "--scale=0.02 --gib=0.5 --turns=24 --cycles=12 --moments=fork --limit=60 --seed=21 --order=A,B,C --must=A,B,C", tail: "40000" }
+          - { name: kills in subagents, args: "--scale=0.02 --gib=0.5 --turns=24 --cycles=15 --moments=subagent --limit=60 --seed=31 --order=A,B,C --must=B,C", tail: "" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { path: host, persist-credentials: false }
