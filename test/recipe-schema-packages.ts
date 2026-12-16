@@ -39,7 +39,7 @@ const heldToTheirPackages: [
   Holds<RecipeWorkspaceMount, MountConfig, never, never, 'mode'>,
   Same<RecipeWorkspaceMount['mode'], MountConfig['mode'] | undefined>,
   Holds<RecipeReplyJudge, ReplyJudgeOptions>,
-  Holds<RecipeHeartbeat, ObjectArm<HeartbeatOptions>>,
+  Holds<RecipeHeartbeat, ObjectArm<HeartbeatOptions>, 'tickCommand'>,
   Holds<RecipeCodeExecution, CodeExecutionConfig>,
   Holds<RecipePersistentReader, PersistentReaderConfig, never, 'foreignRounds' | 'physicalWindowTokens' | 'thinkingBinding'>,
   Holds<RecipeForkReader, ForkReaderConfig, never, 'framing' | 'strategyFactory' | 'physicalWindowTokens' | 'thinkingBinding'>,

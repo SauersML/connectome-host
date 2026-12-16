@@ -107,6 +107,7 @@ export const everySetting = {
       statePath: 'hb.json',
       defaults: { intervalSeconds: 60, paused: false, message: 'm', deliveryMode: 'message' },
       importFrom: { configPath: 'c', remindersPath: 'r' },
+      tickCommand: 'echo hi',
     },
     workspace: {
       mounts: [

@@ -1568,6 +1568,14 @@ const heartbeat = z.strictObject({
     configPath: nonEmptyText().optional(),
     remindersPath: nonEmptyText().optional(),
   }, takes('an object')).optional(),
+  /** A shell command each scheduled tick in message mode runs, as the host and in the install directory,
+   *  for up to 20 seconds. What it prints, up to 1,500 characters, goes below the tick's message in
+   *  `<tick_input>`. When it fails, the tick comes without it and the host's log says why. A tick whose
+   *  delivery fails runs it again. Of the host's environment it gets only PATH, HOME, USER, LOGNAME,
+   *  SHELL, TMPDIR, TZ, LANG and LC_*. `${NAME}` in it is filled in as the recipe loads and then shows in
+   *  the process list, so let the script read its own keys, and keep it where the agent can't write. A
+   *  job it leaves running must send its output elsewhere. */
+  tickCommand: nonEmptyText().optional(),
 }, takes('true, false or an object, such as {"defaults": {"intervalSeconds": 14400}}'));
 
 const MOUNT_KEY_INSTEAD: Readonly<Record<string, string>> = {
