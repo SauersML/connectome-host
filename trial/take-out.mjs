@@ -5,18 +5,20 @@ import { spawnSync } from 'node:child_process';
 const file = 'dist/src/framework.js';
 const whole = readFileSync(file, 'utf8');
 const parts = [
-  ['the note at the stop', 'this.noteStoppedTurn(agentName, routing);', ';'],
-  ['residents only', ' || !this.registry.untargetedRecipients().includes(agentName))\n            return;\n        const channel', ')\n            return;\n        const channel'],
-  ['not a third time', 'if (number > 2 || ', 'if ('],
-  ['the number goes with the turn', 'routing.takenUp = turn.number;', ';'],
-  ['once more', 'if (number > 2 || ', 'if (number > 1 || '],
+  ['the note at the stop', 'this.noteStoppedTurns()', 'undefined'],
+  ['turns waiting to be sent again', '!isRearmed(request) || request.suppressProse', 'true'],
+  ['residents only', 'number <= 2 && residents.includes(agentName)', 'number <= 2'],
+  ['not a third time', 'number <= 2 && ', ''],
+  ['once more', 'number <= 2 && ', 'number <= 1 && '],
+  ['a completed turn starts over', 'this.takenUp.delete(name);', ';'],
+  ['a completed turn removes a note', 'this.writeStoppedTurn(name);', ';'],
   ['no second line without an answer', 'if (!turn.told)', 'if (true)'],
-  ['a second line after an answer', 'routing.takenUp && !gotPartway(routing) ? { told: true }', 'routing.takenUp ? { told: true }'],
+  ['a second line after an answer', 'this.takenUp.has(agentName) && !gotPartway(routing) ? { told: true }', 'this.takenUp.has(agentName) ? { told: true }'],
   ['the note is used up', 'this.writeStoppedTurn(agent.name);', ';'],
   ['told once in a run', 'this.stoppedTurns.delete(agent.name);', ';'],
   ['the channel', 'channelId: channel.channelId, channelServerId: channel.serverId, addressed: true }', '}'],
   ['ahead of chatter elsewhere', 'channelServerId: channel.serverId, addressed: true }', 'channelServerId: channel.serverId }'],
-  ["a heartbeat's stays one", 'addressed: true } : {}),\n            ...this.heartbeatTurnMark(routing),', 'addressed: true } : {}),'],
+  ["a heartbeat's stays one", 'addressed: true } : {}),\n                ...this.heartbeatTurnMark(routing),', 'addressed: true } : {}),'],
   ['the line', "], { system: true, kind: 'host-stopped' });", "].slice(1), { system: true, kind: 'host-stopped' });"],
 ];
 let bad = 0;
