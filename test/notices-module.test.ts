@@ -243,6 +243,16 @@ describe('reactive replies', () => {
     expect(h.module.episodeState()).toEqual([]);
   });
 
+  test('hard-down while a turn is held, with no exhausted turn before it, tells the channel that woke the turn, once', async () => {
+    const h = await started();
+    h.emit({ type: 'inference:started', agentName: 'clerk', channelId: 'zulip:dm' });
+    h.alert('hard-down', 'no connection to the model provider');
+    await h.settle();
+    h.alert('hard-down', 'no connection to the model provider');
+    await h.settle();
+    expect(h.posts.map((p) => p.channelId)).toEqual(['zulip:dm']);
+  });
+
   test('recipe tiers override: hard-down silenced, auth-expiring promoted', async () => {
     const h = await started({ kinds: { 'hard-down': 'silent', 'auth-expiring': 'reply' } });
     h.alert('hard-down', 'x');

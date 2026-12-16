@@ -441,6 +441,7 @@ export function HealthPanel(props: {
       case 'waiting for compression':
       case 'waiting for quota':
       case 'waiting for the provider':
+      case 'waiting for a connection':
       case 'idle+turn-alive': return 'text-amber-300';
       case 'inferring':
       case 'streaming': return 'text-cyan-300';

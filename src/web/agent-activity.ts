@@ -1,3 +1,5 @@
+import { NO_CONNECTION } from '../connection-hold.js';
+
 /** A turn's wait for its error policy's next try, as agent-framework's
  *  healthSnapshot() reports it (from the release that adds it). */
 export interface AgentRetrying {
@@ -53,8 +55,8 @@ export function agentActivity(
   }
   const p = a.providerAdmission;
   if (p?.heldRequests && a.status === 'idle') {
-    // The host's own hold, for a spent quota, ends in slices: its reason has the reset time. Another's reason is the provider's text.
-    if (p.hostHold) return { word: 'waiting for quota', detail: p.cooldownReason || undefined };
+    // The host's own hold ends in slices: its reason has a quota's reset time. Another's reason is the provider's text.
+    if (p.hostHold) return { word: p.cooldownReason?.startsWith(NO_CONNECTION) ? 'waiting for a connection' : 'waiting for quota', detail: p.cooldownReason || undefined };
     return { word: 'waiting for the provider', detail: p.cooldownUntil ? `until ${new Date(p.cooldownUntil).toISOString()}` : undefined };
   }
   if (a.turnAlive && a.status === 'idle') return { word: 'idle+turn-alive' };

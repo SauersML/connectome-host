@@ -419,10 +419,12 @@ export class NoticesModule implements Module {
           // already be open.
           void this.replyToWaker();
         }
+        this.currentWake = undefined;
         return;
       case 'inference:completed':
       case 'inference:turn_ended':
         if (!mine) return;
+        this.currentWake = undefined;
         this.failedWake = undefined;
         {
           const ep = this.agentEpisode();
@@ -472,6 +474,8 @@ export class NoticesModule implements Module {
 
     const component = COMPONENT_KINDS.has(kind);
     if (!component && !isProcessRefusal(key, kind) && this.config.agentName && key && key !== this.config.agentName) return;
+    // A held turn (connectionHold) ends in no inference:exhausted, so the channel it was woken from is taken here.
+    if (kind === 'hard-down' && this.currentWake) this.failedWake = { channelId: this.currentWake, at: this.now() };
     let tier = this.tierFor(kind);
     if ((component || isProcessRefusal(key, kind)) && tier === 'reply') tier = 'status';
     if (tier === 'silent') return;

@@ -138,6 +138,7 @@ import { wireLoadRepairAlert } from './web/load-repair-alert.js';
 import { logKeepaliveEvent } from './cache-keepalive-log.js';
 import { loadExtensions, type ExtensionRegistry } from './extensions.js';
 import { QuotaMeter, AnthropicOAuthQuotaSource, CodexQuotaSource, quotaProviderHold } from './quota-meter.js';
+import { connectionHold } from './connection-hold.js';
 import { stopForSessionSwitch } from './session-switch-stop.js';
 import { failureHint } from './failure-hint.js';
 
@@ -557,7 +558,10 @@ async function createFramework(
     warnServerBoundModules(recipe, mcplServers.map((server) => server.id));
   }
 
-  const framework = await AgentFramework.create({
+  const quotaHold = quotaMeter && quotaProviderHold(quotaMeter, () => model);
+  // 'hard-down' is the kind the framework raises for calls that keep failing: a hold counts no failure, so it wouldn't.
+  const connection = connectionHold((agent, message) => framework.notifyOps('hard-down', agent, message));
+  const framework: AgentFramework = await AgentFramework.create({
     storePath,
     membrane,
     ...frameworkErrorPolicy(recipe.agent.retry),
@@ -570,8 +574,9 @@ agents: [agentConfig],
     ...(heartbeatOptions !== undefined ? { heartbeat: heartbeatOptions } : {}),
     timeZone,
     // A 429 while a subscription window is spent is a quota, not a throttle:
-    // park until it resets instead of retrying into it.
-    ...(quotaMeter ? { providerHold: quotaProviderHold(quotaMeter, () => model) } : {}),
+    // park until it resets instead of retrying into it. The same for a
+    // provider nobody can reach, until it can be.
+    providerHold: (error, agent, context) => quotaHold?.(error, agent, context) ?? connection.hold(error, agent),
     ...codeExecutionOption(recipe),
     ...(conversations ? { conversations } : {}),
     // Tune-out's reader (agent-framework#77, #232) and the Dendrite options
@@ -584,6 +589,7 @@ agents: [agentConfig],
     inferenceBounds: recipe.inferenceBounds,
     toolResultInlineMaxChars: recipe.toolResultInlineMaxChars,
   });
+  framework.onTrace((event) => { if (event.type === 'inference:usage') connection.reached(event.agentName); });
 
   try {
     // An agent-framework without the heartbeat ignores modules.heartbeat: the

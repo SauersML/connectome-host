@@ -33,6 +33,8 @@ describe("the health row's word for what an agent is doing", () => {
     const held = { status: 'idle', turnAlive: true, retrying: null, providerAdmission: { hostHold: true, cooldownReason: reason, cooldownUntil: 600_000, heldRequests: 1 } };
     expect(agentActivity(held, at(0))).toEqual({ word: 'waiting for quota', detail: reason });
     expect(agentActivity({ ...held, providerAdmission: { ...held.providerAdmission, hostHold: false } }, at(0))).toEqual({ word: 'waiting for the provider', detail: 'until 1970-01-01T00:10:00.000Z' });
+    const cut = 'no connection to the model provider since 2026-01-05T00:00:00.000Z';
+    expect(agentActivity({ ...held, providerAdmission: { ...held.providerAdmission, cooldownReason: cut } }, at(0))).toEqual({ word: 'waiting for a connection', detail: cut });
     expect(agentActivity({ ...held, status: 'streaming' }, at(0))).toEqual({ word: 'streaming' });
     expect(agentActivity({ ...held, providerAdmission: { ...held.providerAdmission, heldRequests: 0 } }, at(0))).toEqual({ word: 'idle+turn-alive' });
   });
