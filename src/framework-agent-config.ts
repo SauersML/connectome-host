@@ -321,6 +321,7 @@ export function buildFrameworkAgentConfig(
         } : {}),
       },
     }),
+    ...(recipe.agent.stopSequences && { providerParams: { stop_sequences: recipe.agent.stopSequences } }),
     strategy,
     ...(thinking && { thinking }),
     ...thinkingBindingSettings(model, resolveProvider(recipe)),

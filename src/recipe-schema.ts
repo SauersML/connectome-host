@@ -950,6 +950,15 @@ const agentShape = {
   /** Default-off containment of whole-response prose wrappers for known tools. */
   toolWrapperProseGuard: trueOrFalse().optional(),
   /**
+   * Strings that end the agent's reply where the model writes one (the API's
+   * `stop_sequences`), such as "Human: user: " for an agent that writes the
+   * next speaker's turn itself. None when omitted. Refused with
+   * `formatter: 'anthropic-xml'`, whose own stops it would replace, and with
+   * a provider other than anthropic or bedrock.
+   */
+  stopSequences: listOf(nonBlankText('a string that is not blank'), 'a non-empty list of strings')
+    .min(1, takes('a non-empty list of strings')).optional(),
+  /**
    * Hold a turn's start until the agent's compression call already in flight
    * ends (agent-framework `AgentConfig.primaryWaitsForAuxiliary`). Default
    * false: the turn starts beside it. For a model whose provider limits how
@@ -1054,6 +1063,14 @@ const agent: z.ZodType<AgentShape> = z.looseObject(agentShape, takes('an object'
           'or every keepalive would land after the entry expired and pay a full cache write instead of a read.'
         : undefined;
     }),
+    rule<AgentShape>(['stopSequences', 'formatter', 'provider'], (a) =>
+      a.stopSequences === undefined ? undefined
+        : a.formatter === 'anthropic-xml'
+          ? ({ at }) => `Recipe ${at('stopSequences')} can't be used with agent.formatter "anthropic-xml": ` +
+            'it would replace the stops by which that formatter reads tool calls.'
+          : a.provider !== undefined && a.provider !== 'anthropic' && a.provider !== 'bedrock'
+            ? ({ at, show }) => `Recipe ${at('stopSequences')} only applies to agent.provider "anthropic" or "bedrock", got ${show('provider', a.provider)}.`
+            : undefined),
     rule<AgentShape>(['thinking', 'maxTokens'], (a) =>
       a.thinking?.enabled === true && a.thinking.budgetTokens !== undefined && a.maxTokens !== undefined
         && a.thinking.budgetTokens >= a.maxTokens

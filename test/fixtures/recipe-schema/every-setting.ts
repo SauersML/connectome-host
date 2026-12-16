@@ -31,6 +31,7 @@ export const everySetting = {
     proseRouting: 'locked',
     proseLock: 'drafts',
     toolWrapperProseGuard: false,
+    stopSequences: ['Human: user: '],
     primaryWaitsForAuxiliary: false,
     sendSilencing: false,
     autoContinue: { maxConsecutive: 3 },
@@ -177,8 +178,8 @@ export const variants: Readonly<Record<string, readonly Edit[]>> = {
   codeExecutionOff: [['codeExecution.enabled', false]],
   forksReader: [['subconscious', { enabled: true, reader: 'forks', model: 'm', voice: 'v', allowChannelSpeech: false, forkIdleTimeoutMs: 1000 }]],
   noReader: [['subconscious.reader', DELETE]],
-  openaiCompatible: [['agent.provider', 'openai-compatible'], ['agent.baseUrl', 'http://localhost:11434/v1']],
-  openaiResponses: [['agent.provider', 'openai-responses'], ['modules.retrieval.reasoningEffort', 'low']],
+  openaiCompatible: [['agent.stopSequences', DELETE], ['agent.provider', 'openai-compatible'], ['agent.baseUrl', 'http://localhost:11434/v1']],
+  openaiResponses: [['agent.stopSequences', DELETE], ['agent.provider', 'openai-responses'], ['modules.retrieval.reasoningEffort', 'low']],
   conversations: [
     ['agent.proseRouting', 'locus'], ['agent.proseLock', DELETE],
     ['conversations', {

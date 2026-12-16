@@ -315,6 +315,24 @@ See Agent Framework's `docs/disabled-prose-routing.md`,
 `docs/explicit-prose-routing.md`, `docs/hybrid-prose-routing.md`, and
 `docs/locked-prose-routing.md` for the full semantics of each mode.
 
+`agent.stopSequences` (none when omitted) lists strings that end the agent's
+reply where the model writes one. The string isn't part of the reply. It is for
+an agent that writes the next speaker's turn itself, which `locus` mode posts
+as the agent's own words:
+
+```json
+{ "agent": { "stopSequences": ["Human: user: "] } }
+```
+
+An entry ends a reply wherever it stands in it, in a quotation too, so choose
+one the agent doesn't write otherwise. A reply that opens with an entry is
+empty, and nothing is posted; with `autoContinue` on, another turn may follow.
+If the response already held a tool call, that call isn't run or stored; text
+before it isn't stored either, but may have been posted. Conversation forks and
+the subconscious have the agent's list. Ephemeral subagents and the calls that
+write memories have none. It needs the provider `anthropic` or `bedrock` and
+the native formatter.
+
 `agent.autoContinue` (off when omitted) keeps an agent going until it says
 it's done: a turn the model ends itself, with prose or with nothing, is
 followed by another turn straight away instead of a pause until the next
