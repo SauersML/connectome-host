@@ -1,0 +1,48 @@
+name: tmp-few
+on:
+  push:
+    branches: ['tmp/refused-few']
+permissions:
+  contents: read
+jobs:
+  cases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { path: probe, persist-credentials: false }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { repository: anima-research/connectome-host, ref: 903f5e029e9b7497809b1cf174ca53ae20ed879d, path: host, persist-credentials: false }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with: { node-version: '22.12.0' }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: '1.4.3' }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: host
+      - run: npm install --no-save --ignore-scripts --no-audit --no-fund @animalabs/context-manager@0.30.1
+        working-directory: host
+      - name: Cases
+        working-directory: host
+        env:
+          SPLIT: '{"compressionSourceOnlyFallback":true,"compressionSplitFallback":true,"compressionSplitMaxCallsPer10Min":100000}'
+          PLACE: '{"compressionSourceOnlyFallback":true,"compressionSplitFallback":true,"compressionSplitPlaceholder":true,"compressionSplitMaxCallsPer10Min":100000}'
+        run: |
+          cp ../probe/few.probe.ts .
+          for p in agent-framework context-manager membrane chronicle; do node -p "'$p ' + require('./node_modules/@animalabs/$p/package.json').version"; done
+          case_() { CASE="$1" bun few.probe.ts >"$1.txt" 2>&1 || echo "=== $1: FAILED" >>"$1.txt"; }
+          case_ 00-control &
+          EVERY=40 MODE=target case_ 01-few-target &
+          EVERY=40 case_ 02-few-anywhere &
+          EVERY=12 MODE=target case_ 03-third-target &
+          wait
+          EVERY=12 SETTINGS="$SPLIT" case_ 04-third-split &
+          EVERY=12 SETTINGS="$PLACE" case_ 05-third-placeholder &
+          EVERY=12 KIND=tool SETTINGS="$PLACE" case_ 06-third-placeholder-tools &
+          EVERY=12 SETTINGS='{"compressionFallbackModel":"claude-sonnet-4-6"}' case_ 07-third-other-model &
+          wait
+          EVERY=12 MODE=target THEN="$PLACE" case_ 08-third-then-placeholder &
+          EVERY=12 MODE=target THEN='{"compressionFallbackModel":"claude-sonnet-4-6"}' case_ 09-third-then-other-model &
+          EVERY=1 SETTINGS="$PLACE" case_ 10-all-placeholder &
+          EVERY=40 KIND=tool SETTINGS="$SPLIT" case_ 11-few-split-tools &
+          wait
+          cat [01]*.txt | cut -c1-700
