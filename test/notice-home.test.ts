@@ -938,6 +938,7 @@ test('session switch moves both journal files aside and starts new incident IDs 
         getStore: () => ({ isClosed: () => true, close: () => {} }),
       };
     },
+    makeOld: async () => { throw new Error('the switch failed'); },
     install: () => h.settle(),
     stopServer: async () => {},
   })).toBe(true);

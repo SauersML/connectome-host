@@ -6,13 +6,16 @@ export const SWITCH_UNDER_WAY = 'a session switch is under way, so this one isn\
 export const HOST_STOPPING = 'the host is stopping, so it starts no session switch';
 
 /** Resolves true once it has installed the switched-to session's framework, and false when the host began to
- *  stop first, having installed none. While it runs, `app.switchSettled` resolves when it settles, either way,
+ *  stop first, having installed none. When that framework can't be made, it installs one for the session it
+ *  left, then rejects with the failure. While it runs, `app.switchSettled` resolves when it settles, either way,
  *  to whether stopping a framework it had made failed. */
 export async function switchSessionSteps<F extends FailedSetupFramework>(
   app: { stopping?: boolean; switching?: boolean; switchSettled?: Promise<{ madeStopFailed: boolean }> },
   steps: {
     stopOld(): Promise<void>;
     make(onCleanupStopFailed: () => void): Promise<F>;
+    /** Makes a framework for the session the switch left. */
+    makeOld(onCleanupStopFailed: () => void): Promise<F>;
     install(next: F): Promise<void> | void;
     stopServer(): Promise<void>;
   },
@@ -27,9 +30,22 @@ export async function switchSessionSteps<F extends FailedSetupFramework>(
   try {
     await steps.stopOld();
     if (app.stopping) return false;
+    const onCleanupStopFailed = () => { madeStopFailed = true; };
     let next: F;
+    let failure: { error: unknown } | undefined;
     try {
-      next = await steps.make(() => { madeStopFailed = true; });
+      try {
+        next = await steps.make(onCleanupStopFailed);
+      } catch (error) {
+        if (app.stopping) throw error;
+        const reason = error instanceof Error ? error.message : String(error);
+        log(`[framework] making the switched-to session's framework failed, so the host goes back to the session it left: ${reason}`);
+        failure = { error };
+        next = await steps.makeOld(onCleanupStopFailed).catch((oldError) => {
+          const oldReason = oldError instanceof Error ? oldError.message : String(oldError);
+          throw new Error(`${reason}. Going back to the session it left failed too: ${oldReason}. No agent runs until the host is restarted`, { cause: error });
+        });
+      }
     } catch (error) {
       if (app.stopping) {
         const reason = error instanceof Error ? error.message : String(error);
@@ -53,6 +69,7 @@ export async function switchSessionSteps<F extends FailedSetupFramework>(
       return false;
     }
     await steps.install(next);
+    if (failure) throw failure.error;
     return true;
   } finally {
     app.switching = false;

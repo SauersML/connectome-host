@@ -105,6 +105,7 @@ const app = {
         await switchGate;
         return switched;
       },
+      makeOld: async () => framework,
       install: (next) => { app.framework = next; },
       stopServer: async () => { serverStops++; },
     });

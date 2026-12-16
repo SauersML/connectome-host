@@ -61,6 +61,7 @@ const app: Record<string, unknown> & { framework: ReturnType<typeof framework>; 
       sessionManager.setActiveSession(id);
       return framework('next');
     },
+    makeOld: async () => framework('first'),
     install: async (next) => {
       app.framework = next;
       app.onFrameworkReplaced?.();

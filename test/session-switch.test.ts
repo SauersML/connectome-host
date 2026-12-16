@@ -7,7 +7,7 @@ import { NoticesModule } from '../src/modules/notices-module.js';
 import { SessionManager } from '../src/session-manager.js';
 import { switchSessionSteps } from '../src/session-switch.js';
 
-function recorder(opts: { during?: Partial<Record<'stopOld' | 'make', () => void>>; nextStop?: () => Promise<void>; makeFails?: boolean; notices?: NoticesModule } = {}) {
+function recorder(opts: { during?: Partial<Record<'stopOld' | 'make' | 'makeOld', () => void>>; nextStop?: () => Promise<void>; makeFails?: boolean; notices?: NoticesModule } = {}) {
   const calls: string[] = [];
   const next = {
     getModule: (name: string) => name === 'notices' ? opts.notices : undefined,
@@ -25,6 +25,7 @@ function recorder(opts: { during?: Partial<Record<'stopOld' | 'make', () => void
       if (opts.makeFails) throw new Error('injected make failure');
       return next;
     },
+    makeOld: async () => { calls.push('makeOld'); opts.during?.makeOld?.(); return next; },
     install: (made: typeof next) => { calls.push(made === next ? 'install' : 'install(other)'); },
     stopServer: async () => { calls.push('stopServer'); },
   };
@@ -99,13 +100,30 @@ test('a making that fails once the stop has begun closes the Web UI server, and 
   expect(lines).toEqual([expect.stringContaining("making the switched-to session's framework failed: injected make failure")]);
 });
 
-test('a making that fails with the host running closes nothing, and the failure reaches the caller, with nothing logged by the switch', async () => {
+test('a making that fails with the host running goes back to the session the switch left, and the failure reaches the caller and the log', async () => {
   const app: { stopping?: boolean } = {};
   const { calls, steps } = recorder({ makeFails: true });
   const lines: string[] = [];
   await expect(switchSessionSteps(app, steps, (line) => lines.push(line))).rejects.toThrow('injected make failure');
-  expect(calls).toEqual(['stopOld', 'make']);
-  expect(lines).toEqual([]);
+  expect(calls).toEqual(['stopOld', 'make', 'makeOld', 'install']);
+  expect(lines).toEqual([expect.stringContaining('goes back to the session it left: injected make failure')]);
+});
+
+test('when going back fails too, the caller is told both failures and what to do, and the next switch is not refused', async () => {
+  const app = {};
+  const { steps } = recorder({ during: { makeOld: () => { throw new Error('injected old failure'); } }, makeFails: true });
+  await expect(switchSessionSteps(app, steps, () => {})).rejects.toThrow(
+    'injected make failure. Going back to the session it left failed too: injected old failure. No agent runs until the host is restarted');
+  const { calls, steps: again } = recorder();
+  await switchSessionSteps(app, again);
+  expect(calls).toEqual(['stopOld', 'make', 'install']);
+});
+
+test('a stop that begins while the switch goes back stops the framework it made, and installs none', async () => {
+  const app: { stopping?: boolean } = {};
+  const { calls, steps } = recorder({ during: { makeOld: () => { app.stopping = true; } }, makeFails: true });
+  expect(await switchSessionSteps(app, steps, () => {})).toBe(false);
+  expect(calls).toEqual(['stopOld', 'make', 'makeOld', 'next.stop', 'stopServer']);
 });
 
 test('a switch asked for while another is under way is refused, saying how to go on, and starts nothing', async () => {
@@ -125,7 +143,7 @@ test('a switch asked for while another is under way is refused, saying how to go
 
 test('a switch after one whose making failed, or one the host\'s stop ended, isn\'t refused', async () => {
   const app: { stopping?: boolean; switching?: boolean } = {};
-  await expect(switchSessionSteps(app, recorder({ makeFails: true }).steps)).rejects.toThrow('injected make failure');
+  await expect(switchSessionSteps(app, recorder({ makeFails: true }).steps, () => {})).rejects.toThrow('injected make failure');
   const after = recorder();
   await switchSessionSteps(app, after.steps);
   expect(after.calls).toEqual(['stopOld', 'make', 'install']);

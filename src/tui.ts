@@ -2969,6 +2969,7 @@ export async function runTui(app: AppContext): Promise<void> {
         failureLines.clear();
 
         const sessionId = result.switchToSessionId;
+        const before = app.framework;
         const follower = {
           follow: (source: Parameters<typeof rootTraces.follow>[0]) => { if (!stopping) rootTraces.follow(source); },
           stop: () => rootTraces.stop(),
@@ -2977,12 +2978,16 @@ export async function runTui(app: AppContext): Promise<void> {
           await app.switchSession(sessionId);
           leaveBackground();
           attemptStart = 0;
-          if (stopping) return;
-          subMod = app.framework.getAllModules().find(m => m.name === 'subagent') as SubagentModule | undefined;
-          fleetMod = app.framework.getAllModules().find(m => m.name === 'fleet') as FleetModule | undefined;
-          subscribeFleetOps();
-          resetObservabilityState();
-        }, () => app.framework).then(() => {
+        }, () => {
+          // A failed switch has gone back to the session it left, in a new framework.
+          if (!stopping && app.framework !== before) {
+            subMod = app.framework.getAllModules().find(m => m.name === 'subagent') as SubagentModule | undefined;
+            fleetMod = app.framework.getAllModules().find(m => m.name === 'fleet') as FleetModule | undefined;
+            subscribeFleetOps();
+            resetObservabilityState();
+          }
+          return app.framework;
+        }).then(() => {
           sentDuringSwitch = undefined;
           if (stopping) return;
           const session = app.sessionManager.getActiveSession();

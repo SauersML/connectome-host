@@ -1354,26 +1354,32 @@ async function main() {
     subscriptionUnmetered: !!codexGate,
 
     async switchSession(id: string) {
-      const newStorePath = sessionManager.getStorePath(id);
+      const left = this.frameworkSessionId;
+      let opened = id;
+      const make = async (session: string, onCleanupStopFailed: () => void) => {
+        opened = session;
+        const next = await createFramework(membrane, sessionManager.getStorePath(session), recipe, this.agentName, settingsModule,
+          callLedger, quotaMeter, credentials, !!codexGate, undefined, onCleanupStopFailed);
+        // Last, since the next start opens the active session: one that can't be opened never becomes it.
+        sessionManager.setActiveSession(session);
+        return next;
+      };
       return switchSessionSteps(this, {
         stopOld: async () => {
           handleExport(this);
           await stopForSessionSwitch(this.framework, id);
         },
-        make: (onCleanupStopFailed) => {
-          sessionManager.setActiveSession(id);
-          return createFramework(membrane, newStorePath, recipe, this.agentName, settingsModule, callLedger, quotaMeter,
-            credentials, !!codexGate, undefined, onCleanupStopFailed);
-        },
+        make: (onCleanupStopFailed) => make(id, onCleanupStopFailed),
+        makeOld: (onCleanupStopFailed) => make(left, onCleanupStopFailed),
         install: async (next) => {
           this.framework = next;
-          this.frameworkSessionId = id;
+          this.frameworkSessionId = opened;
           this.onFrameworkReplaced?.();
           await startFramework(next, null);
           this.userMessageCount = 0;
           resetBranchState(this.branchState);
           setupSynesthete(this);
-          setupMcplStderrLog(this, newStorePath);
+          setupMcplStderrLog(this, sessionManager.getStorePath(opened));
           getWebUiModule(next)?.setApp(this);
         },
         stopServer: stopWebUiServer,

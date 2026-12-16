@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { connectWhenAccepting } from './ipc-connect.js';
+import { SessionManager } from '../src/session-manager.js';
+import { makeStore } from './crossed-store.js';
 import { waitForEnd } from './process-ended.js';
 
 const INDEX = fileURLToPath(new URL('../src/index.ts', import.meta.url));
@@ -70,6 +72,24 @@ async function sessionCommand(socketPath: string, command: string) {
   }
 }
 
+async function answerTo(socketPath: string, content: string): Promise<string> {
+  const socket = await connectWhenAccepting(socketPath, { timeoutMs: 10_000 });
+  const lines = createInterface({ input: socket });
+  const deadline = setTimeout(() => socket.destroy(), 10_000);
+  try {
+    socket.write(JSON.stringify({ type: 'text', content }) + '\n');
+    for await (const line of lines) {
+      const event = JSON.parse(line);
+      if (event.type === 'inference:speech') return event.content;
+    }
+    throw new Error(`No answer to ${content}`);
+  } finally {
+    clearTimeout(deadline);
+    lines.close();
+    socket.destroy();
+  }
+}
+
 for (const [label, stop, shutdown, boot = false] of [
   ['a failed switch stops the created framework and reports the setup error', 'resolve', false],
   ['a failed switch reports the setup error even when stop fails', 'reject', false],
@@ -107,7 +127,7 @@ for (const [label, stop, shutdown, boot = false] of [
       }
       expect(readFileSync(stopped, 'utf8')).toBe('cleanup attempted');
       const pids = readFileSync(pidsPath, 'utf8').trim().split('\n').map(Number);
-      expect(pids).toHaveLength(boot ? 1 : 2);
+      expect(pids).toHaveLength(boot ? 1 : shutdown ? 2 : 3);
       if (shutdown) {
         expect(await waitForEnd(host.pid, 5_000)).toBe(true);
         expect(await host.exited).toBe(1);
@@ -115,12 +135,10 @@ for (const [label, stop, shutdown, boot = false] of [
         // Check before killing the host: otherwise EOF alone can stop the MCP child.
         expect(await waitForEnd(pids[1]!, 5_000)).toBe(true);
         expect(host.exitCode).toBeNull();
-        // The failed make left replacement marked active, so switch away first.
-        for (const command of ['/session switch Session 1', '/session switch replacement']) {
-          const { done, output } = await sessionCommand(socketPath, command);
-          expect(done.error).toBeUndefined();
-          expect(output).toContain('Session switched.');
-        }
+        expect(await answerTo(socketPath, 'are you there?')).toStartWith('[Echo] user: ');
+        const { done, output } = await sessionCommand(socketPath, '/session switch replacement');
+        expect(done.error).toBeUndefined();
+        expect(output).toContain('Session switched.');
       }
     } finally {
       if (host.exitCode === null && host.signalCode === null) host.kill('SIGKILL');
@@ -134,3 +152,36 @@ for (const [label, stop, shutdown, boot = false] of [
     }
   }, 30_000);
 }
+
+test("a switch to a session whose store is refused leaves the agent answering in the session it was in, and so does the host's next start", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'switch-refused-'));
+  const recipe = join(dir, 'recipe.json');
+  const socketPath = join(dir, 'ipc.sock');
+  writeFileSync(recipe, JSON.stringify({
+    name: 'Refused switch test',
+    agent: { name: 'agent', provider: 'mock', systemPrompt: 'The mock provider echoes.' },
+    modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false },
+  }));
+  const sessions = new SessionManager(dir);
+  const archived = sessions.createSession('archived');
+  await makeStore(sessions.getStorePath(archived.id), 'agents/agent', true);
+  const current = sessions.createSession('current');
+  const start = () => Bun.spawn([process.execPath, INDEX, recipe, '--headless'], {
+    cwd: dir, env: { ...process.env, DATA_DIR: dir }, stdout: 'ignore', stderr: 'ignore',
+  });
+  let host = start();
+  try {
+    const { done } = await sessionCommand(socketPath, '/session switch archived');
+    expect(done.error).toContain('store topology rejected');
+    expect(await answerTo(socketPath, 'are you there?')).toStartWith('[Echo] user: ');
+    host.kill('SIGTERM');
+    expect(await host.exited).toBe(0);
+    host = start();
+    expect(await answerTo(socketPath, 'and now?')).toStartWith('[Echo] user: ');
+    expect(sessions.getActiveSession()?.id).toBe(current.id);
+  } finally {
+    if (host.exitCode === null && host.signalCode === null) host.kill('SIGKILL');
+    await host.exited;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
