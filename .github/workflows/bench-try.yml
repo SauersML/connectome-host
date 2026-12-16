@@ -1,5 +1,5 @@
 # Compares two sets of builds on one made store, A B A B, on one machine. Push a branch named bench/<anything> whose last
-# commit's subject says what to compare:  A vs B [at MESSAGES]   e.g. "main vs chronicle@pr/96"  "released vs main at 20000"
+# commit's subject says what to compare:  A vs B [at MESSAGES] [briefly]   e.g. "main vs chronicle@pr/96"  "released vs main at 20000"
 # released = this checkout's lockfile; main = current main of all four packages; anything else = main plus those builds.
 name: bench-try
 on: { push: { branches: ['bench/**'] } }
@@ -21,9 +21,10 @@ jobs:
           MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           set -euo pipefail
-          subject=$(head -n1 <<<"$MESSAGE"); size=5000
+          subject=$(head -n1 <<<"$MESSAGE"); size=5000 brief=
+          case $subject in *' briefly') brief='--turns 50 --paced 5 --idle 5 --pauses 20' subject=${subject% briefly} ;; esac
           case $subject in *' at '*) size=${subject##* at } subject=${subject% at *} ;; esac
-          [[ $size =~ ^[0-9]+$ && $subject == *' vs '* ]] || { echo "subject: A vs B [at MESSAGES]"; exit 1; }
+          [[ $size =~ ^[0-9]+$ && $subject == *' vs '* ]] || { echo "subject: A vs B [at MESSAGES] [briefly]"; exit 1; }
           main='chronicle@main context-manager@main agent-framework@main membrane@main'
           for side in A B; do
             if [ $side = A ]; then spec=${subject%% vs *}; else spec=${subject#* vs }; fi
@@ -35,6 +36,6 @@ jobs:
           bun "$RUNNER_TEMP/A/bench/resident.mjs" --make "$store" --messages "$size"
           for round in 1 2; do for side in A B; do
             echo "== $side, round $round, $size messages" | tee -a summary
-            bun "$RUNNER_TEMP/$side/bench/resident.mjs" --store "$store" | tee -a summary
+            bun "$RUNNER_TEMP/$side/bench/resident.mjs" --store "$store" $brief | tee -a summary
           done; done
           { echo '```'; cat summary; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
