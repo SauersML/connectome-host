@@ -23,7 +23,7 @@ jobs:
         working-directory: af
         run: |
           git log -1 --format=%H
-          npm ci
+          npm install --no-audit --no-fund
           cp ../trial/zz-restart-loss.test.ts test/
           npm run build
           npm run pretest
