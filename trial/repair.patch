@@ -202,10 +202,10 @@ index 80f1622a..c0dffad7 100644
        this.endStatedWaitRun(event.agentName as string);
 diff --git a/test/wake-turn-cut-by-stop.test.ts b/test/wake-turn-cut-by-stop.test.ts
 new file mode 100644
-index 00000000..6eeb246e
+index 00000000..31d1eb32
 --- /dev/null
 +++ b/test/wake-turn-cut-by-stop.test.ts
-@@ -0,0 +1,448 @@
+@@ -0,0 +1,450 @@
 +/**
 + * A turn that stop() cuts off. The next start wakes its resident, in the
 + * channel it was speaking in, and tells it when the host stopped; once more if
@@ -267,7 +267,7 @@ index 00000000..6eeb246e
 +  }
 +}
 +
-+type Host = { framework: AgentFramework; provider: MockMembrane; tools: Tools; requests: () => string[] };
++type Host = { framework: AgentFramework; provider: MockMembrane; tools: Tools; requests: (agent?: string) => string[] };
 +
 +class World {
 +  private copies = 0;
@@ -294,7 +294,9 @@ index 00000000..6eeb246e
 +    });
 +    const registry = (framework as unknown as { channelRegistry: { listChannelsRaw(): unknown[] } | null }).channelRegistry;
 +    if (connected) await until(() => registry!.listChannelsRaw().length >= 2, 'the channels');
-+    return { framework, provider, tools, requests: () => provider.calls.map((call) => JSON.stringify(call.messages)) };
++    const requests = (agent = ''): string[] => provider.calls
++      .filter((call) => JSON.stringify(call.system).includes(`You are ${agent}`)).map((call) => JSON.stringify(call.messages));
++    return { framework, provider, tools, requests };
 +  }
 +
 +  /** A host whose agent is answering `event` when its tool hangs. */
@@ -323,12 +325,12 @@ index 00000000..6eeb246e
 +    return copy;
 +  }
 +
-+  /** The requests a start makes of its own accord. */
-+  async requestsOfStart(store = 'store'): Promise<string[]> {
++  /** The requests a start makes of its own accord, for `agent` or for all. */
++  async requestsOfStart(store = 'store', agent = ''): Promise<string[]> {
 +    const host = await this.boot([say('here')], { store });
 +    await host.framework.runUntilIdle();
 +    await host.framework.stop();
-+    return host.requests();
++    return host.requests(agent);
 +  }
 +
 +  /** A start that is stopped in its agent's first turn, while a tool runs. */
@@ -423,12 +425,12 @@ index 00000000..6eeb246e
 +
 +  inWorld('is taken up when it was held for a retry', async (world) => {
 +    await world.stoppedWhileHeld(new Error('quota spent'), { providerHold: () => ({ holdMs: 60_000, reason: 'spent' }) }, incoming('are you there?'));
-+    assert.equal((await world.requestsOfStart()).length, 1);
++    assert.equal((await world.requestsOfStart('store', 'assistant')).length, 1);
 +  });
 +
 +  inWorld('is taken up when its retries had run out and it waited to be sent again', async (world) => {
 +    await world.stoppedWhileHeld(offline(), SENT_AGAIN, incoming('are you there?'));
-+    assert.equal((await world.requestsOfStart()).length, 1);
++    assert.equal((await world.requestsOfStart('store', 'assistant')).length, 1);
 +  });
 +
 +  inWorld('waits after the start too when the provider has stated a wait', async (world) => {
