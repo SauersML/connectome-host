@@ -1,44 +1,56 @@
 diff --git a/changelog.d/wake-turn-cut-by-stop.fixed.md b/changelog.d/wake-turn-cut-by-stop.fixed.md
 new file mode 100644
-index 00000000..d5ee24a0
+index 00000000..96722bc7
 --- /dev/null
 +++ b/changelog.d/wake-turn-cut-by-stop.fixed.md
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,10 @@
 +- A resident whose turn an ordinary stop cuts off is woken after the next start,
 +  in the channel it was speaking in, and told when the host stopped. That covers
 +  a turn that was running, one still being assembled, and one waiting to be sent
-+  again. If the turn it is woken for is cut off by a stop too, it is woken once
-+  more, and not a third time. Before, the message it was answering stayed unanswered
-+  until something else woke it. Every `stop()` counts, so a host stopped to end a
-+  turn takes that turn up again at its next start; `quiesce({ abandon: true })`
-+  before the stop ends it for good. After a crash nobody is woken for it.
++  again. Before, the message it was answering stayed unanswered until something
++  else woke it. Every `stop()` counts, so a host stopped to end a turn takes that
++  turn up again at its next start; `quiesce({ abandon: true })` before the stop
++  ends it for good. If the turn it is woken for is cut off by a stop too, it is
++  woken once more. The third in a row is given up, with a line in the log that
++  names the message; the count starts over once a turn of its completes. After a
++  crash nobody is woken for it.
 diff --git a/src/framework.ts b/src/framework.ts
-index 80f1622a..6e321ab5 100644
+index 80f1622a..c0dffad7 100644
 --- a/src/framework.ts
 +++ b/src/framework.ts
-@@ -1472,6 +1472,10 @@ function isTransientFailure(error: Error): boolean {
+@@ -1472,6 +1472,22 @@ function isTransientFailure(error: Error): boolean {
    return error.type === 'server' || error.type === 'network' || error.type === 'timeout' || error.type === 'rate_limit';
  }
  
-+/** A turn stop() cut off, as `framework/state` keeps it: the wake the next start gives, `timestamp` being the
-+ *  stop's, `number` how many turns in a row were cut off so, and `told` when its agent has read of it. */
-+type StoppedTurn = Partial<InferenceRequest> & { timestamp: number; number: number; told?: true };
++/**
++ * The turn of a resident that stop() cut off at `timestamp`, as `framework/state` keeps it until a turn of the
++ * resident's completes: the wake the next start gives, and the message it was answering, when it was one.
++ */
++interface StoppedTurn {
++  wake: Partial<InferenceRequest>;
++  message?: string;
++  timestamp: number;
++  /** How many of the resident's turns were cut off so, with none completed between them. */
++  number: number;
++  /** The agent has read of it. */
++  told?: true;
++  /** The turn it woke has begun, or it was given up: it wakes nobody any more. */
++  used?: true;
++}
 +
  function gotPartway(routing: TurnRouting): boolean {
    return routing.roundsRan === true || (routing.unflushedRounds ?? 0) > 0;
  }
-@@ -5009,6 +5013,10 @@ export class AgentFramework {
+@@ -5009,6 +5025,8 @@ export class AgentFramework {
    private turnRearmMs: readonly number[] = DEFAULT_TURN_REARM_MS;
    private turnRearms: Map<string, number> = new Map();
    private rearmDeadlineCuts: Set<string> = new Set();
-+  /** The turns the last stop() cut off, by agent, until its next turn begins (tellOfStoppedTurn). */
++  /** `framework/state`'s stoppedTurns, by agent (StoppedTurn). */
 +  private stoppedTurns: Map<string, StoppedTurn> = new Map();
-+  /** The number of the note an agent was woken for, until a turn of its completes. */
-+  private takenUp: Map<string, number> = new Map();
    private statedWaitRuns: Map<string, StatedWaitRun> = new Map();
    /** N consecutive failed inferences ⇒ the agent is treated as hard-down and
     *  escalated loudly to stderr. */
-@@ -6405,6 +6413,7 @@ export class AgentFramework {
+@@ -6405,6 +6423,7 @@ export class AgentFramework {
      // live context heard removed (retractAbsentRows): an offline recovery's
      // suppressions, made with the host stopped through one agent's context.
      const unreadAtBoot = new Set([...framework.wakeForUnpresentedTuneOutRows(), ...framework.wakeForUnpresentedMail()]);
@@ -46,7 +58,7 @@ index 80f1622a..6e321ab5 100644
      framework.bootFreeze = false;
      framework.presentation?.repairAndRest({ restExcept: unreadAtBoot });
      framework.presentation?.retractAbsentRows();
-@@ -6559,8 +6568,10 @@ export class AgentFramework {
+@@ -6559,8 +6578,10 @@ export class AgentFramework {
     * as on a process restart: an agent's sleep and its wake, a self-wake, the
     * inference requests still queued (a budget restart, a heartbeat's wake, a
     * nudge), a re-armed turn's wait and count, and the redo stack. #627 is
@@ -59,7 +71,7 @@ index 80f1622a..6e321ab5 100644
     */
    start(): void {
      // Before the running check: stop() claims its attempt before it clears
-@@ -6863,6 +6874,8 @@ export class AgentFramework {
+@@ -6863,6 +6884,8 @@ export class AgentFramework {
      // framework must not keep up to the whole ledger budget referenced.
      this.toolImageLedgers.clear();
  
@@ -68,43 +80,59 @@ index 80f1622a..6e321ab5 100644
      // A turn whose continuation is still on its way ends with the stop, as
      // a turn's start a stop reaches does: the continuation never starts.
      // Before the holds and the parks go, so the
-@@ -11613,6 +11626,89 @@ export class AgentFramework {
+@@ -11613,6 +11636,103 @@ export class AgentFramework {
      return unread;
    }
  
 +  /**
 +   * stop() cuts the residents' turns off, those waiting to be sent again
 +   * included: note each, with the channel it was speaking in, for the next
-+   * start to wake its agent. Not the third in a row, or an agent that stops
-+   * its host in each such turn would never end, and neither would a host that
-+   * is stopped for what the turn does to it.
++   * start to wake its agent. The third in a row is given up, or an agent that
++   * stops its host in each such turn would never end, and neither would a
++   * host that is stopped for what the turn does to it.
 +   */
 +  private noteStoppedTurns(): void {
-+    const turns = new Map<string, Partial<StoppedTurn>>();
++    const turns = new Map<string, Pick<StoppedTurn, 'wake' | 'message' | 'told'>>();
 +    const held = [...this.providerAccelerationCooldowns.values()].flatMap((cooldown) => cooldown.heldRequests);
 +    for (const request of [...this.pendingRequests, ...held]) {
 +      if (!isRearmed(request) || request.suppressProse) continue;
 +      const { channelId, channelServerId } = request;
-+      turns.set(request.agentName, channelId ? { channelId, ...(channelServerId ? { channelServerId } : {}), addressed: true }
-+        : isHeartbeatWake(request) ? { heartbeatTurn: true } : {});
++      turns.set(request.agentName, {
++        wake: channelId ? { channelId, ...(channelServerId ? { channelServerId } : {}), addressed: true }
++          : isHeartbeatWake(request) ? { heartbeatTurn: true } : {},
++        message: request.answersMessageId,
++      });
 +    }
 +    for (const [agentName, routing] of this.openLogical) {
 +      const channel = routing.locked ? routing.triggerChannel : routing.locus ?? routing.triggerChannel;
 +      turns.set(agentName, {
-+        ...(this.takenUp.has(agentName) && !gotPartway(routing) ? { told: true } : {}),
-+        ...(channel ? { channelId: channel.channelId, channelServerId: channel.serverId, addressed: true } : {}),
-+        ...this.heartbeatTurnMark(routing),
++        wake: {
++          ...(channel ? { channelId: channel.channelId, channelServerId: channel.serverId, addressed: true } : {}),
++          ...this.heartbeatTurnMark(routing),
++        },
++        message: routing.answers?.messageId,
++        ...(this.stoppedTurns.has(agentName) && !gotPartway(routing) ? { told: true } : {}),
 +      });
 +    }
 +    const residents = this.registry.untargetedRecipients();
-+    for (const [agentName, turn] of turns) {
-+      const number = (this.takenUp.get(agentName) ?? 0) + 1;
-+      if (number <= 2 && residents.includes(agentName)) this.writeStoppedTurn(agentName, { ...turn, number, timestamp: Date.now() });
++    for (const [agentName, { message: answers, ...turn }] of turns) {
++      if (!residents.includes(agentName)) continue;
++      const before = this.stoppedTurns.get(agentName);
++      const number = (before?.number ?? 0) + 1;
++      const message = answers ?? before?.message;
++      this.writeStoppedTurn(agentName, { ...turn, ...(message ? { message } : {}), number, timestamp: Date.now(), ...(number > 2 ? { used: true } : {}) });
++      if (number > 2) {
++        console.error(`[wake] ${agentName}: turn given up: stops have cut its turns off ${number} times with none completed between, so the next start ` +
++          `doesn't wake it. Left without an answer: ${message ? `message ${message}` : 'no single message'}` +
++          `${turn.wake.channelId ? ` in ${turn.wake.channelId}` : ', and no channel'}`);
++      }
 +    }
 +  }
 +
-+  /** Keep `turn` as the agent's note in `framework/state`, or with none remove the one it has. */
++  /** Keep `turn` as the agent's entry in `framework/state`, or with none remove the one it has. */
 +  private writeStoppedTurn(agentName: string, turn?: StoppedTurn): void {
++    if (turn) this.stoppedTurns.set(agentName, turn);
++    else this.stoppedTurns.delete(agentName);
 +    try {
 +      const data = this.store.getStateJson(FRAMEWORK_STATE_ID) ?? {};
 +      if (!isPlainRecord(data)) throw new Error(`${FRAMEWORK_STATE_ID} isn't a record (${shapeOf(data)})`);
@@ -112,7 +140,7 @@ index 80f1622a..6e321ab5 100644
 +      if (!noted && !turn) return;
 +      this.store.setStateJson(FRAMEWORK_STATE_ID, { ...data, stoppedTurns: turn ? { ...others, [agentName]: turn } : others });
 +    } catch (error) {
-+      console.error(`[wake] ${agentName}: the note of a turn that a stop cut off couldn't be ${turn ? 'written, so the next start doesn\'t wake it' : 'removed'}:`, error);
++      console.error(`[wake] ${agentName}: the note of a turn that a stop cut off couldn't be ${turn ? 'written' : 'removed'}:`, error);
 +    }
 +  }
 +
@@ -123,8 +151,8 @@ index 80f1622a..6e321ab5 100644
 +      for (const [agentName, turn] of Object.entries(data?.stoppedTurns ?? {})) {
 +        if (!this.agents.has(agentName)) continue;
 +        this.stoppedTurns.set(agentName, turn);
-+        const { number: _number, told: _told, ...wake } = turn;
-+        this.pendingRequests.push({ ...wake, agentName, reason: 'host-stopped', source: 'framework', timestamp: Date.now() });
++        if (turn.used) continue;
++        this.pendingRequests.push({ ...turn.wake, agentName, reason: 'host-stopped', source: 'framework', timestamp: Date.now() });
 +      }
 +    } catch (error) {
 +      console.error('[wake] the turns the last stop cut off could not be read, so none is woken for:', error);
@@ -139,10 +167,8 @@ index 80f1622a..6e321ab5 100644
 +   */
 +  private tellOfStoppedTurn(agent: Agent): void {
 +    const turn = this.stoppedTurns?.get(agent.name);
-+    if (!turn || this.providerAdmissionClosed) return;
-+    this.stoppedTurns.delete(agent.name);
-+    this.takenUp.set(agent.name, turn.number);
-+    this.writeStoppedTurn(agent.name);
++    if (!turn || turn.used || this.providerAdmissionClosed) return;
++    this.writeStoppedTurn(agent.name, { ...turn, used: true });
 +    try {
 +      if (!turn.told) storeOwnRow(agent, 'user', [{
 +        type: 'text',
@@ -158,7 +184,7 @@ index 80f1622a..6e321ab5 100644
    /**
     * Write the deferred-write record the importer read once it is done:
     * empty, or holding the writes it left for the next boot, in their order.
-@@ -29394,6 +29490,7 @@ export class AgentFramework {
+@@ -29394,6 +29514,7 @@ export class AgentFramework {
        // Name any held drafts no notice reached (a crash, an aborted turn),
        // privately, before this turn's compile.
        if (attempt === 0) this.noticeUnnoticedDrafts(agent);
@@ -166,31 +192,27 @@ index 80f1622a..6e321ab5 100644
        const previousLogicalToolState = this.logicalTurnToolCalls.get(agent);
        if (attempt === 0) {
          // A true new turn gets a fresh generation and count.
-@@ -37286,6 +37383,11 @@ export class AgentFramework {
+@@ -37286,6 +37407,7 @@ export class AgentFramework {
          this.exhaustionRewinds.set(name, 0);
        }
        if (name) this.turnRearms?.delete(name);
-+      if (name && this.takenUp) {
-+        this.takenUp.delete(name);
-+        // A rollback can have brought its note back.
-+        this.writeStoppedTurn(name);
-+      }
++      if (name && this.stoppedTurns) this.writeStoppedTurn(name);
      }
      if (event.type === 'inference:completed' || event.type === 'inference:exhausted' || event.type === 'inference:aborted') {
        this.endStatedWaitRun(event.agentName as string);
 diff --git a/test/wake-turn-cut-by-stop.test.ts b/test/wake-turn-cut-by-stop.test.ts
 new file mode 100644
-index 00000000..d3e34e9f
+index 00000000..6eeb246e
 --- /dev/null
 +++ b/test/wake-turn-cut-by-stop.test.ts
-@@ -0,0 +1,411 @@
+@@ -0,0 +1,448 @@
 +/**
 + * A turn that stop() cuts off. The next start wakes its resident, in the
 + * channel it was speaking in, and tells it when the host stopped; once more if
 + * that turn is cut off too, and not a third time. A crash leaves no note, so
 + * a turn that takes the process down isn't tried again.
 + */
-+import { describe, it } from 'node:test';
++import { describe, it, mock } from 'node:test';
 +import assert from 'node:assert/strict';
 +import { appendFileSync, cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 +import { tmpdir } from 'node:os';
@@ -309,9 +331,10 @@ index 00000000..d3e34e9f
 +    return host.requests();
 +  }
 +
-+  /** A start whose agent is stopped in its first turn, while a tool runs. */
-+  async stoppedInTurn(): Promise<void> {
-+    const host = await this.boot([waitCall('again')]);
++  /** A start that is stopped in its agent's first turn, while a tool runs. */
++  async stoppedInTurn(store = 'store', event?: ProcessEvent): Promise<void> {
++    const host = await this.boot([waitCall('again')], { store });
++    if (event) host.framework.pushEvent(event);
 +    host.framework.start();
 +    await until(() => host.tools.entered.has('again'), 'the woken turn');
 +    await host.framework.stop();
@@ -517,9 +540,45 @@ index 00000000..d3e34e9f
 +    assert.equal(times(requests[0]!, NOTE), 2);
 +  });
 +
-+  inWorld('is not taken up a third time', async (world) => {
-+    await (await world.busy(incoming('are you there?'))).framework.stop();
++  inWorld('is not taken up a third time, and the log names the message left without an answer', async (world) => {
++    await (await world.busy(incoming('m-17'))).framework.stop();
 +    await world.stoppedInAssembly();
++    const log = mock.method(console, 'error', () => {});
++    try {
++      await world.stoppedInTurn();
++      const lines = log.mock.calls.map((call) => String(call.arguments[0])).filter((line) => line.includes('given up'));
++      assert.equal(lines.length, 1);
++      assert.match(lines[0]!, /assistant.*message m-17 in chat:dm:u-1$/);
++    } finally {
++      log.mock.restore();
++    }
++    assert.deepEqual(await world.requestsOfStart(), []);
++  });
++
++  inWorld('counts on over a crash in the turn it was taken up in', async (world) => {
++    await (await world.busy(incoming('are you there?'))).framework.stop();
++    const second = await world.boot([waitCall('b')]);
++    second.framework.start();
++    await until(() => second.tools.entered.has('b'), 'the woken turn');
++    const copy = world.killed(second);
++    await second.framework.stop();
++    await world.stoppedInTurn(copy, incoming('hello?'));
++    await world.stoppedInTurn(copy);
++    assert.deepEqual(await world.requestsOfStart(copy), []);
++  });
++
++  inWorld('counts on when the turn it was taken up in fails', async (world) => {
++    await (await world.busy(incoming('are you there?'))).framework.stop();
++    const provider = new MockMembrane();
++    provider.streamYielding = (request) => {
++      provider.calls.push(request);
++      throw new Error('no such model');
++    };
++    const { framework } = await world.boot([], { provider, config: SENT_AGAIN });
++    await framework.runUntilIdle();
++    assert.equal(provider.calls.length, 1, 'premise: the woken turn failed');
++    await framework.stop();
++    await world.stoppedInTurn('store', incoming('hello?'));
 +    await world.stoppedInTurn();
 +    assert.deepEqual(await world.requestsOfStart(), []);
 +  });
