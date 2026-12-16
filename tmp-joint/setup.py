@@ -32,6 +32,13 @@ def swap(build, name, source, parts):
     print(f'{build}: {name} from', head(source))
 
 
+# The joined PRs of two repos, as patches on their main; the whole tree must be the one that was merged and tested.
+for d, tree in (('af', '54aa4706a4fffbae61c76d11f63a49f9fab5eb40'), ('cm', 'da66e846e75b7f9b7e659f4a1161c395ca7d7ec2')):
+    sh('git', 'apply', '--index', f'{TOP}/host/tmp-joint/{d}.patch', cwd=f'{TOP}/{d}')
+    got = subprocess.run(['git', 'write-tree'], cwd=f'{TOP}/{d}', capture_output=True, text=True, check=True).stdout.strip()
+    if got != tree:
+        sys.exit(f'{d}: tree {got}, expected {tree}')
+    print(d, 'tree as merged:', got)
 os.makedirs(OUT + '/A')
 json.dump({'name': 'a', 'private': True, 'dependencies': {'@animalabs/connectome-host': '0.32.0'}}, open(OUT + '/A/package.json', 'w'))
 sh('bun', 'install', '--linker', 'hoisted', cwd=OUT + '/A')

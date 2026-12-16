@@ -18,9 +18,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { path: host, persist-credentials: false }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: { repository: SauersML/agent-framework, ref: tmp/joint-1216, path: af, persist-credentials: false }
+        with: { repository: anima-research/agent-framework, ref: da58b431049ca4a7858497bd790b416b510e64de, path: af, persist-credentials: false }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: { repository: SauersML/context-manager, ref: tmp/joint-1216, path: cm, persist-credentials: false }
+        with: { repository: anima-research/context-manager, ref: 72f5d9ff66aae1577adda15aeb821b7ae22458b5, path: cm, persist-credentials: false }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { repository: SauersML/chronicle, ref: tmp/joint-1216, path: chronicle, persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020

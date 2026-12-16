@@ -1,0 +1,2608 @@
+diff --git a/README.md b/README.md
+index 6752696c7a0fde84eb473814941d964f77c50d04..42bdefdb0a90fcba1f0d3566714a6e32e660ed46 100644
+--- a/README.md
++++ b/README.md
+@@ -88,7 +88,7 @@ With a strategy that supports them, as this one does, the manager also offers:
+ - `pinRange` and `markDocument` keep messages at their place in the conversation, raw by default. A pin that sets `level` or `maxLevel` holds its messages at that level, or no deeper than it, only with `adaptiveResolution` and the `kv-stable` or `kv-unified` solver. A level is reached only once compression and merging produce it: until then, `kv-unified` holds a message at the deepest level below the pinned one that a summary over it supplies, raw when none does, and logs that it does, unless another constraint on the message, such as a lock at another level, rules that out. A message of system changes stays raw whatever the pins. Under the other solvers, and without adaptive resolution, the pin keeps them raw. Under adaptive resolution, a pin or mark on any part of a long message stored in parts covers the whole message, in what the agent is sent, in compression and in the summarizer's prompt alike, less a part locked with `lockChunk` outside the span its ids name. As with any pin, a chunk recorded before it keeps its messages, so compression can still summarize those parts while the agent is sent them raw. Under `kv-stable`, a pin with `level` (not `maxLevel`) holds whole each summary it reaches, so a locked part that shares a summary with a part the pin covers renders at the level the pin holds that summary at. A compile whose budget can't hold the raw pins beside the rest refuses with `OverBudgetError`; where the adaptive plan's middle is over the budget, its message and `diagnostics.rawPins` name each pin keeping raw tokens in that middle. `listPins` and `unpin` manage the pins.
+ - `holdCompression` keeps messages out of compression until `releaseCompression`, or until an optional `timeoutMs` passes, for content you'll still edit. Holds live in memory, so a reopened manager starts with none, and a hold that's never released stalls compression of everything after it.
+ - `searchSummaries`, `getSummary` and `getSummariesInRange` read the summaries, for memory tools an agent can call.
+-- `setToolDefinitions` and `setSystemPrompt` give the summarizer's calls the agent's own tools and system prompt. A chunk whose messages hold tool calls or results waits to be compressed until tool definitions are set.
++- `setToolDefinitions` and `setSystemPrompt` give the summarizer's calls the agent's own tools and system prompt. `setSystemPrompt` ignores an empty value, for a push that may be momentarily empty; `replaceSystemPrompt` takes its value as authoritative, and an empty or undefined one clears the prompt. A chunk whose messages hold tool calls or results waits to be compressed until tool definitions are set.
+ - `getRenderStats` reports how much of the last compile was raw and how much was summaries, with counts for levels 1 to 3. It's `null` until a live compile has run since the strategy loaded its branch, which opening the store, `setStrategy()` and a branch switch each do; a dry compile or preview leaves it as it was. Each compile's result carries its own as `renderStats`, so a dry compile (`dryRun`) shows the composition of the request it built without sending it. Given the request's overhead as compile's `requestOverhead` option (`{ system, tools, messages }`, where `messages` holds the content of each message the request sends besides the context and its injections, such as a tool result added after the compile, priced as the context prices the same blocks sent whole), the render stats also report what the request carries besides the context, as `request`: the overhead's price and the message-position injections', in the units of `total`. The overhead's system prompt is the one the request sends, with the system-position injections passed to the same compile appended: the compile hands those back unchanged and prices none of them. The compile selects the same with or without it, unless it's also given `requestLimitTokens`, and refuses an overhead whose tool definitions can't be serialised as JSON before selecting anything.
+ 
+ Given `requestLimitTokens`, the most the provider takes in one request, a successful compile keeps the estimated request total within it: the context, the message injections, the overhead and the budget's `reserveForResponse`, in the units of `total`, with the strategy's over-budget grace counted, and, while the autobiographical strategy's multiplier is provisional, priced at the calibration's `ceiling`. The stock strategies use the limit to constrain selection. The autobiographical strategy reports the limit as `request.limitTokens`. It reports the remaining context allowance as `request.allowanceTokens` only when that allowance lowers the selection target or hard rejection bound; otherwise the field is omitted. It refuses with an `OverBudgetError` where the limit leaves the context no room, or where its estimated request would still pass it. The passthrough strategies use the store's estimator because they don't calibrate. A limit needs `requestOverhead`, and one without it, or one that isn't a positive finite number, is refused before selecting anything. Every calibration in the render stats also reports `ceiling`, the largest multiplier the strategy applies. After selection, the manager also checks the estimated request total and throws `OverBudgetError` if it exceeds the limit, even if a dry passthrough select returned over-limit entries.
+diff --git a/changelog.d/feat-replace-system-prompt.added.md b/changelog.d/feat-replace-system-prompt.added.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..f1b9864b22b86fb9a05ef2a151a3f33a295f7cd0
+--- /dev/null
++++ b/changelog.d/feat-replace-system-prompt.added.md
+@@ -0,0 +1,4 @@
++- `ContextManager.replaceSystemPrompt(text)` replaces the system prompt that
++  memory-writing requests are served, and clears it on an empty or undefined
++  value (`setSystemPrompt` ignores an empty value). A memory being written
++  keeps the prompt it started with, in its split-stitch pieces too.
+diff --git a/changelog.d/fix-kv-unified-receipt-leaf-deltas.changed.md b/changelog.d/fix-kv-unified-receipt-leaf-deltas.changed.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee8ef6b73e60b1e9ac583764fa61c2f93040ed1c
+--- /dev/null
++++ b/changelog.d/fix-kv-unified-receipt-leaf-deltas.changed.md
+@@ -0,0 +1,10 @@
++- The kv-unified receipt (format 3) no longer rewrites the whole leaf table on
++  every accepted call: the table moves to `<ns>/kvunified:presentation-leaf-base`,
++  written at compaction and when a chain has no base there yet. Formats 1 and 2
++  still load. If another instance on the namespace has replaced a receipt's
++  base, the store reopens with a fresh chain and logs an error. To go
++  back to a release without this, stop the host and set
++  `<ns>/kvunified:presentation-receipt` to null in every namespace on every
++  branch. Otherwise releases from 0.14.0 refuse the receipt at load, and earlier
++  ones load it as an empty leaf table. Such a release still refuses a rollback
++  or a child agent that starts from a point before the clearing.
+diff --git a/changelog.d/held-lists-not-reread.changed.md b/changelog.d/held-lists-not-reread.changed.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..db7413285fe15511ea2c8eb471a36e9d88e27cdf
+--- /dev/null
++++ b/changelog.d/held-lists-not-reread.changed.md
+@@ -0,0 +1,3 @@
++- Marking the sources of a merge no longer reads the whole stored summary list
++  once per source, and a compression no longer reads it, while the strategy's
++  own list is still the store's.
+diff --git a/changelog.d/kv-unified-leaf-terms.changed.md b/changelog.d/kv-unified-leaf-terms.changed.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ac1099b55408f01d2b08fc176deb49560707bd6
+--- /dev/null
++++ b/changelog.d/kv-unified-leaf-terms.changed.md
+@@ -0,0 +1,4 @@
++- A kv-unified solve works out each message's fidelity and continuity factors
++  once and shares them between the hysteresis certificate and the search,
++  instead of up to four times. Selected cuts, scores and requests are
++  unchanged.
+diff --git a/changelog.d/late-tool-results.fixed.md b/changelog.d/late-tool-results.fixed.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..0498062609bf0b6373d9a38182576bcc49a0bf2f
+--- /dev/null
++++ b/changelog.d/late-tool-results.fixed.md
+@@ -0,0 +1 @@
++- A tool result that lands in a later chunk than its call now reaches the summarizer, as quoted text that names the call, or gives only its id while the call is in a quarantined chunk. A chunk can close between the two inside a long reply that adaptive resolution stores in pieces, whose calls are on the first piece, or between parallel results stored one to a message. The next chunk's compression and merge requests dropped every result whose call they didn't hold (#354).
+diff --git a/changelog.d/perf-finished-chunk.fixed.md b/changelog.d/perf-finished-chunk.fixed.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..691bd4f424c29dfe9849bb2f321a59215e7155a7
+--- /dev/null
++++ b/changelog.d/perf-finished-chunk.fixed.md
+@@ -0,0 +1,4 @@
++- A chunk whose compression finished after a message arrived is no longer
++  taken up a second time. The next tick found its record already compressed,
++  logged "changed in the store ... another instance", and loaded every summary
++  and rebuilt every chunk again.
+diff --git a/changelog.d/perf-summaries-write-what-changed.changed.md b/changelog.d/perf-summaries-write-what-changed.changed.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..955a2b939423a7c0999fdec17fc8ebe6d58377a3
+--- /dev/null
++++ b/changelog.d/perf-summaries-write-what-changed.changed.md
+@@ -0,0 +1,4 @@
++- A row leaving the window (`retractRows`, `removeMessage`) now writes only the
++  summaries and chunk records it changes, one edit or redaction each, instead
++  of the whole list of either. On a long-lived agent whose summaries take
++  286 MB, 119 such removals had written 34 GB to the store's log.
+diff --git a/docs/unified-solve-design.md b/docs/unified-solve-design.md
+index b9b2276ba141a2233edddac67f73e99ecb0274a8..79844073e532f8a1d5fe01559f12d5ec18f992aa 100644
+--- a/docs/unified-solve-design.md
++++ b/docs/unified-solve-design.md
+@@ -702,13 +702,25 @@ model, or cached.
+   historyEnd, changedLeaves: [{leafId, repHash, level, lastChangedSeq}]}`.
+   Deltas carry only appended, removed, or changed leaves; a periodic full
+   snapshot (configured cadence / max replay depth, tested) holds the whole
+-  live-leaf representation map plus the current sequence. On disk the
+-  snapshot is `format: 2` (#148): the leaf map as runs of consecutive leaves
+-  sharing a representative (raw leaves as runs of `{raw, level,
+-  lastChangedSeq}` whose `raw:<id>` hashes are derived on load), ids
+-  gap-coded inside a run, and the head's change list the same way, so a write
+-  costs bytes in the number of summaries presented, not messages; the earlier
+-  one-entry-per-leaf shape is still read. Stability clocks
++  live-leaf representation map plus the current sequence. On disk the leaf
++  map is runs of consecutive leaves sharing a representative (raw leaves as
++  runs of `{raw, level, lastChangedSeq}` whose `raw:<id>` hashes are derived
++  on load), ids gap-coded inside a run, and each change list the same way
++  (#148). Since format 3 the map has a slot of its own, the leaf base
++  `${ns}/kvunified:presentation-leaf-base` (`{format: 3, receiptHash,
++  leafRuns}`: the table at that receipt). The receipt slot (`format: 3`)
++  carries the head, the cache reference, the base it builds on
++  (`leafBase.receiptHash`) and the change lists accepted since, oldest
++  first. A write is normally the receipt alone. A compaction, due once the
++  lists' bytes times their count pass twice the base's bytes (or at 256
++  lists), writes the table at the head to the base slot and then a receipt
++  with no lists. The store must keep the writes' order (a crash loses a
++  tail, never a write before a kept one), and every prefix of the sequence
++  restores the chain of its last receipt write: a base whose `receiptHash`
++  is the head's own is the table at the head, used as it is. A base that is
++  neither (another instance on the namespace compacted over it) restores as
++  a fresh chain with an error line. Formats 2 and the one-entry-per-leaf
++  shape are still read, and upgraded at the next write. Stability clocks
+   are not per-leaf counters: `τ_i = currentSeq − lastChangedSeq_i`, so only
+   changed leaves are written. **Commit semantics — single flight.** AF
+   serializes turns per agent, so at most one provider-bound stream-lane
+diff --git a/src/adaptive/index.ts b/src/adaptive/index.ts
+index d22dabac3b3ac330274bd11da9f1911ccbd3f885..cd6be92b40679d6cff4d7fe874b215db7cb7dbd5 100644
+--- a/src/adaptive/index.ts
++++ b/src/adaptive/index.ts
+@@ -95,6 +95,9 @@ export {
+   type SerializedReceiptChain,
+   type SerializedReceiptChainV1,
+   type SerializedReceiptChainV2,
++  type SerializedReceiptChainV3,
++  type SerializedLeafBase,
++  LeafBaseMismatchError,
+   type SerializedReceiptHead,
+   type LeafRun,
+   type RawLeafRun,
+diff --git a/src/adaptive/kv-unified-certificate.ts b/src/adaptive/kv-unified-certificate.ts
+index 5b5ee0b1ead0a13727725711f2de71650d1c03c4..5fb56525ae0030bf0d333490630f8c90a3302939 100644
+--- a/src/adaptive/kv-unified-certificate.ts
++++ b/src/adaptive/kv-unified-certificate.ts
+@@ -1,13 +1,12 @@
+ import type { ChunkId } from './folding-strategy.js';
+ import type { PickerInputs } from './picker.js';
+ import type { PresentedLeaf } from './kv-unified-policy.js';
+-import { CanonicalSummaryForest, orderedChunks, type CanonicalLeaf, type CanonicalSummary } from './kv-unified.js';
+-import { TerminalPolicyEvaluator, presentedLeavesByIndex } from './kv-unified-terminal.js';
++import { CanonicalSummaryForest, type CanonicalLeaf, type CanonicalSummary } from './kv-unified.js';
++import { solveEvaluator } from './kv-unified-terminal.js';
+ import {
+   ExactKvUnifiedPolicySolver,
+   budgetPenalty,
+   cacheCost,
+-  fidelityLeafLoss,
+   normalizePolicy,
+   type ExactPolicySolveOptions,
+   type ExactPolicySolveResult,
+@@ -70,7 +69,7 @@ export interface CertificateDag {
+   /** Last compile's accepted-level check per leaf: the leaf object, the
+    *  receipt entry it was checked against, and the level it fixed. A leaf
+    *  seen again with the same objects passes with the same level. */
+-  fixed?: { leaves: CanonicalLeaf[]; previous: (PresentedLeaf | undefined)[]; level: Int32Array };
++  fixed?: { leaves: CanonicalLeaf[]; previous: readonly (PresentedLeaf | undefined)[]; level: Int32Array };
+   /** The graph's edges and per-node constants as flat typed arrays, rebuilt
+    *  when the node count changes (see `flatten`). */
+   flat?: FlatDag;
+@@ -417,10 +416,9 @@ export function certifyCarriedLayout(
+   // Bound recursive context construction independently of the node-count cap.
+   // Decline deep ownership chains before entering the recursive compiler.
+   if (leaves.some((leaf) => leaf.summaryIds.length > 256)) return null;
+-  const chunks = forest.builtFrom(inputs) ? forest.orderedChunks() : orderedChunks(inputs.chunks);
+   const n = leaves.length;
+-  const newest = n > 0 ? chunks[n - 1].sequence : 0;
+   const presentation = options.presentation;
++  const evaluator = solveEvaluator(inputs, forest, options);
+ 
+   // Accepted level per leaf, or -1 for a leaf appended since the presentation.
+   // Old leaves are fixed at their accepted level. New leaves are free:
+@@ -435,9 +433,7 @@ export function certifyCarriedLayout(
+   const known = cached && (cached.ownership === forest.ownership || cached.ownership === forest.lineage?.parent)
+     ? cached.fixed : undefined;
+   const checkedLeaves: CanonicalLeaf[] = new Array(n);
+-  // One receipt lookup per leaf position, shared with this compile's
+-  // evaluator.
+-  const checkedPrevious = presentedLeavesByIndex(presentation.leaves, forest, options) as (PresentedLeaf | undefined)[];
++  const checkedPrevious = evaluator.previous;
+   for (let i = 0; i < n; i++) {
+     const leaf = leaves[i];
+     const previous = checkedPrevious[i];
+@@ -472,10 +468,6 @@ export function certifyCarriedLayout(
+   const { nodes, roots } = dag;
+   const flat = flatten(dag);
+   const nodeCount = flat.length;
+-  const leafFidelity = new Float64Array(n);
+-  for (let i = 0; i < n; i++) {
+-    leafFidelity[i] = leaves[i].externallyAccounted ? 0 : fidelityLeafLoss(chunks[i], 1, newest, policy);
+-  }
+   // Per-node constants for this compile: a leaf node's tokens/canSelect can
+   // change between compiles (reuseDag patches them), so read them fresh.
+   const nodeTokens = new Float64Array(nodeCount);
+@@ -489,7 +481,7 @@ export function certifyCarriedLayout(
+     let fidelity = 0;
+     const level = flat.level[i];
+     for (let k = flat.participantStart[i], end = flat.participantStart[i + 1]; k < end; k++) {
+-      fidelity += leafFidelity[flat.participants[k]] * level;
++      fidelity += evaluator.fidelity[flat.participants[k]] * level;
+     }
+     nodeFidelity[i] = fidelity;
+     node.fidelity = fidelity;
+@@ -616,7 +608,6 @@ export function certifyCarriedLayout(
+   // Every enumerated cut is structurally valid under the wall (witness:
+   // ${witness.renderedTokens} tokens), so no minimum-token floor is needed.
+   void witness;
+-  const evaluator = new TerminalPolicyEvaluator(inputs, forest, options);
+   const unscored = candidates.map((candidate) =>
+     evaluator.candidate({ levels: candidate.levels }, candidate.renderedTokens));
+   const scored = new ExactKvUnifiedPolicySolver(inputs, forest).scorePreparedCandidates(
+diff --git a/src/adaptive/kv-unified-pareto.ts b/src/adaptive/kv-unified-pareto.ts
+index cdd6a9f9be58eaa2c52794df120a8593ca77e0e1..c83181b979b567475e2c1676498aac7d438a7dbd 100644
+--- a/src/adaptive/kv-unified-pareto.ts
++++ b/src/adaptive/kv-unified-pareto.ts
+@@ -154,10 +154,9 @@ export class ParetoKvUnifiedPolicySolver {
+   }
+ 
+   solve(options: ParetoSolveOptions): ParetoPolicySolveResult {
+-    // The options object is the scope of the per-solve caches (the accepted
+-    // presentation read per leaf position, shared by the certificate and the
+-    // evaluators). A caller reusing one object across solves, with its
+-    // presentation map edited in between, must not be served the old read.
++    // The certificate and the search share one evaluator per options object. A
++    // caller reusing one object across solves, with its presentation map
++    // edited in between, must not be served the old evaluator.
+     options = { ...options };
+     this.summaryMetricCache = new WeakMap();
+     this.lastSubtreeStats = null;
+diff --git a/src/adaptive/kv-unified-receipts.ts b/src/adaptive/kv-unified-receipts.ts
+index a40c2b52293b3396c2b597f1af0d69a8fc46139b..237379c5c13b0e390291f6bb3aa211d89e2817bb 100644
+--- a/src/adaptive/kv-unified-receipts.ts
++++ b/src/adaptive/kv-unified-receipts.ts
+@@ -98,6 +98,41 @@ export interface SerializedReceiptChainV2 {
+ 
+ export type SerializedReceiptChain = SerializedReceiptChainV1 | SerializedReceiptChainV2;
+ 
++/** Format 3: the leaf table lives in its own slot (`SerializedLeafBase`),
++ * rewritten only at compaction; the receipt names the base it builds on and
++ * carries the change lists accepted since, oldest first. */
++export interface SerializedReceiptChainV3 {
++  format: 3;
++  head: SerializedReceiptHead | null;
++  leafBase: { receiptHash: string | null };
++  leafDeltas: LeafRun[][];
++  cache: ProviderCacheReference | null;
++  settledSubmissionIds: string[];
++  wireReceipt: ObservedCacheWireReceipt | null;
++}
++
++/** The leaf table at one head receipt (`receiptHash`; null before any). */
++export interface SerializedLeafBase {
++  format: 3;
++  receiptHash: string | null;
++  leafRuns: LeafRun[];
++}
++
++/** The store must keep `persist`'s writes in order: a crash may lose a
++ * tail of them, never one write while keeping a later one. */
++export type ReceiptPersistTarget = 'receipt' | 'base';
++
++/** A compaction is due once the change lists' bytes times their count
++ * exceed twice the base (this minimises base rewrites plus receipt growth),
++ * or at this many lists. */
++const MAX_PERSISTED_LEAF_DELTAS = 256;
++
++/** The leaf-base slot holds neither the base a format-3 receipt names nor
++ * the table at its head: another chain on this namespace wrote it. */
++export class LeafBaseMismatchError extends Error {
++  override name = 'LeafBaseMismatchError';
++}
++
+ /** Settled submission ids are only consulted to make a late accept/fail for
+  * an already-settled flight a no-op; the persisted form always carried the
+  * last 256, this bounds the in-memory set the same way. */
+@@ -113,6 +148,11 @@ export class KvUnifiedReceiptChain {
+   private wireReceiptValue: ObservedCacheWireReceipt | null;
+   private pending: (Omit<PendingPresentationSubmission, 'leaves'> & { leaves: Map<ChunkId, PresentedLeaf> }) | null = null;
+   private settled = new Set<string>();
++  /** Format-3 persistence; `persistedBase` is null until a base is written or restored. */
++  private persistedBase: { receiptHash: string | null; bytes: number } | null = null;
++  private persistedDeltas: LeafRun[][] = [];
++  private persistedDeltaBytes = 0;
++  private unpersistedDeltas: PresentationDelta[][] = [];
+ 
+   constructor(snapshot?: ReceiptChainSnapshot) {
+     this.headValue = snapshot?.head ?? null;
+@@ -121,8 +161,9 @@ export class KvUnifiedReceiptChain {
+     this.wireReceiptValue = snapshot?.wireReceipt ?? null;
+   }
+ 
+-  /** Restore a persisted chain. Accepts the current shape (`format: 2`) and
+-   * the pre-#148 one (a `leaves` array of pairs). Anything else throws: a
++  /** Restore a persisted chain from a receipt that carries its own leaf
++   * table: format 2 (#148) or the pre-#148 shape (a `leaves` array of pairs);
++   * format 3 restores through `restore`. Anything else throws: a
+    * receipt that silently restored as an empty leaf table would make the
+    * next presentation measure continuity against nothing and treat every
+    * leaf as changed (#97), which is worse than a loud failure at load. */
+@@ -226,6 +267,7 @@ export class KvUnifiedReceiptChain {
+     // `begin` already copied the submission's leaves into `pending`, which
+     // nothing else references, so the chain takes that map as its own.
+     this.leavesValue = pending.leaves;
++    if (changes.length > 0) this.unpersistedDeltas.push(changes);
+     return { presentationAdvanced: true, duplicate: false };
+   }
+ 
+@@ -259,6 +301,123 @@ export class KvUnifiedReceiptChain {
+     };
+   }
+ 
++  /** Restore a chain from its receipt slot, reading the leaf-base slot only
++   * for format 3. A base that matches neither the receipt's base nor its head
++   * throws `LeafBaseMismatchError`; other malformed receipts throw (#97). */
++  static restore(value: unknown, readBase: () => unknown): KvUnifiedReceiptChain {
++    if (!isRecord(value) || value.format !== 3) {
++      return KvUnifiedReceiptChain.deserialize(value as unknown as SerializedReceiptChain);
++    }
++    const receipt = value as unknown as SerializedReceiptChainV3;
++    const baseRef = receipt.leafBase as unknown;
++    if (!isRecord(baseRef) || !isHashOrNull(baseRef.receiptHash)) {
++      throw new Error('kv-unified receipt: format 3 without a leafBase reference');
++    }
++    if (!Array.isArray(receipt.leafDeltas)) {
++      throw new Error('kv-unified receipt: format 3 without a leafDeltas array');
++    }
++    const head = receipt.head == null ? null : deserializeHead(receipt.head);
++    const changing = receipt.leafDeltas.some((runs) => !Array.isArray(runs) || runs.length > 0);
++    if (head === null && (baseRef.receiptHash !== null || changing)) {
++      throw new Error('kv-unified receipt: format 3 with no head, but with a leaf base or change lists');
++    }
++    if (head !== null && baseRef.receiptHash === head.receiptHash && changing) {
++      throw new Error('kv-unified receipt: format 3 with change lists on top of the table at its own head');
++    }
++    const base = readBase();
++    if (!isRecord(base) || base.format !== 3 || !isHashOrNull(base.receiptHash) || !Array.isArray(base.leafRuns)) {
++      throw new Error('kv-unified receipt: format 3, but the leaf-base slot holds no format-3 leaf table');
++    }
++    const baseRuns = base.leafRuns as LeafRun[];
++    const leaves = decodeLeafTable(baseRuns);
++    let deltas: LeafRun[][];
++    if (base.receiptHash === baseRef.receiptHash) {
++      receipt.leafDeltas.forEach((runs, i) => applyLeafDelta(leaves, runs, i));
++      deltas = receipt.leafDeltas;
++    } else if (base.receiptHash === (head?.receiptHash ?? null)) {
++      // A compaction wrote the table at the head; its receipt write didn't land.
++      deltas = [];
++    } else {
++      throw new LeafBaseMismatchError(
++        `kv-unified receipt: the leaf base is the table at receipt ${base.receiptHash}, ` +
++          `but the receipt builds on ${baseRef.receiptHash} (head ${head?.receiptHash ?? null})`,
++      );
++    }
++    const chain = new KvUnifiedReceiptChain({
++      head,
++      leaves,
++      cache: receipt.cache ?? null,
++      wireReceipt: receipt.wireReceipt ?? null,
++    });
++    const settled = Array.isArray(receipt.settledSubmissionIds) ? receipt.settledSubmissionIds : [];
++    chain.settled = new Set(settled.filter((id): id is string => typeof id === 'string').slice(-SETTLED_RETAINED));
++    chain.persistedBase = { receiptHash: base.receiptHash as string | null, bytes: JSON.stringify(baseRuns).length };
++    chain.persistedDeltas = deltas;
++    chain.persistedDeltaBytes = deltas.reduce((sum, runs) => sum + JSON.stringify(runs).length, 0);
++    return chain;
++  }
++
++  /** Persist in format 3: normally one receipt write; when a compaction is
++   * due (or no base exists yet) the base, then a receipt with no change
++   * lists. State advances only after a write returns, so a write that throws
++   * is retried by the next call. */
++  persist(write: (target: ReceiptPersistTarget, value: SerializedReceiptChainV3 | SerializedLeafBase) => void): void {
++    const base = this.persistedBase;
++    if (base === null) {
++      this.persistBase(write);
++      return;
++    }
++    const fresh = this.unpersistedDeltas.map((changes) => encodeLeafRuns(changes.map((c) => [c.leafId, c.value] as const)));
++    const deltas = [...this.persistedDeltas, ...fresh];
++    const deltaBytes = fresh.reduce((sum, runs) => sum + JSON.stringify(runs).length, this.persistedDeltaBytes);
++    write('receipt', this.serializeV3(base.receiptHash, deltas));
++    this.persistedDeltas = deltas;
++    this.persistedDeltaBytes = deltaBytes;
++    this.unpersistedDeltas = [];
++    if (deltas.length >= MAX_PERSISTED_LEAF_DELTAS || deltaBytes * deltas.length > 2 * base.bytes) {
++      this.persistBase(write);
++    }
++  }
++
++  /** Make the next `persist` write the base again (another chain may have
++   * rewritten the slot). */
++  forgetPersistedBase(): void {
++    this.persistedBase = null;
++  }
++
++  /** The base this chain builds on, and the size of what it holds. */
++  get persistedLeafState(): { baseReceiptHash: string | null; baseBytes: number; deltas: number; deltaBytes: number } | null {
++    const base = this.persistedBase;
++    return base === null
++      ? null
++      : { baseReceiptHash: base.receiptHash, baseBytes: base.bytes, deltas: this.persistedDeltas.length, deltaBytes: this.persistedDeltaBytes };
++  }
++
++  private persistBase(write: (target: ReceiptPersistTarget, value: SerializedReceiptChainV3 | SerializedLeafBase) => void): void {
++    const receiptHash = this.headValue?.receiptHash ?? null;
++    const leafRuns = encodeLeafRuns(this.leavesValue);
++    write('base', { format: 3, receiptHash, leafRuns });
++    // Build on this base even if the receipt write below fails: the old
++    // receipt still restores from it through its head.
++    this.persistedBase = { receiptHash, bytes: JSON.stringify(leafRuns).length };
++    this.persistedDeltas = [];
++    this.persistedDeltaBytes = 0;
++    this.unpersistedDeltas = [];
++    write('receipt', this.serializeV3(receiptHash, []));
++  }
++
++  private serializeV3(baseReceiptHash: string | null, leafDeltas: LeafRun[][]): SerializedReceiptChainV3 {
++    return {
++      format: 3,
++      head: this.headValue ? serializeHead(this.headValue) : null,
++      leafBase: { receiptHash: baseReceiptHash },
++      leafDeltas,
++      cache: this.cacheValue,
++      settledSubmissionIds: [...this.settled].slice(-SETTLED_RETAINED),
++      wireReceipt: this.wireReceiptValue,
++    };
++  }
++
+   private markSettled(submissionId: string): void {
+     this.settled.add(submissionId);
+     if (this.settled.size > SETTLED_RETAINED) {
+@@ -486,6 +645,24 @@ export function decodeLeafRuns(
+   return out;
+ }
+ 
++function isHashOrNull(value: unknown): value is string | null {
++  return value === null || (typeof value === 'string' && value.length > 0);
++}
++
++/** Apply one persisted change list (a receipt's `changes`, run-length
++ * encoded) to a leaf table: a null value removes the leaf. */
++function applyLeafDelta(leaves: Map<ChunkId, PresentedLeaf>, runs: unknown, index: number): void {
++  if (!Array.isArray(runs)) throw new Error(`kv-unified receipt: leaf delta ${index} is not an array of runs`);
++  for (const [id, value] of decodeLeafRuns(runs as LeafRun[])) {
++    if (value === null) leaves.delete(id);
++    else leaves.set(id, value);
++  }
++  // Each list is bounded on its own; the table they build is bounded too.
++  if (leaves.size > MAX_DECODED_LEAVES) {
++    throw new Error(`kv-unified receipt: leaf deltas expand the table past ${MAX_DECODED_LEAVES} leaves`);
++  }
++}
++
+ function decodeLeafTable(runs: readonly LeafRun[]): Map<ChunkId, PresentedLeaf> {
+   const leaves = new Map<ChunkId, PresentedLeaf>();
+   for (const [id, value] of decodeLeafRuns(runs)) {
+diff --git a/src/adaptive/kv-unified-subtree.ts b/src/adaptive/kv-unified-subtree.ts
+index 5feb14493a2c8ded2cd991e9324909e8742dcf2a..14348b4f74b0b29f02c0715815b327b0f293722e 100644
+--- a/src/adaptive/kv-unified-subtree.ts
++++ b/src/adaptive/kv-unified-subtree.ts
+@@ -8,18 +8,15 @@ import {
+   type CanonicalSummary,
+   type MinimumTokenResult,
+ } from './kv-unified.js';
+-import { TerminalPolicyEvaluator, presentedLeavesByIndex, type FrontierTraceSource } from './kv-unified-terminal.js';
++import { solveEvaluator, type FrontierTraceSource } from './kv-unified-terminal.js';
+ import { scoreBoundedCandidates } from './kv-unified-selective.js';
+ import {
+   ExactKvUnifiedPolicySolver,
+   bandedAge,
+-  continuityLeafBase,
+-  fidelityLeafBase,
+   frontierSignature,
+   normalizePolicy,
+   withBestScoreUnder,
+   type KvUnifiedWelfarePolicy,
+-  type PresentedLeaf,
+ } from './kv-unified-policy.js';
+ import type { ApproximationEnvelope, ParetoPolicySolveResult, ParetoSolveOptions } from './kv-unified-pareto.js';
+ 
+@@ -259,22 +256,17 @@ export class SubtreeMemoSolver {
+     this.policy = normalizePolicy(options.policy);
+     this.leaves = forest.orderedLeaves();
+     this.leafIds = this.leaves.map((leaf) => leaf.id);
+-    const chunks = new Map(inputs.chunks.map((chunk) => [chunk.id, chunk]));
+-    const newest = inputs.chunks.reduce((value, chunk) => Math.max(value, chunk.sequence), 0);
+     const n = this.leaves.length;
+-    this.fidelityBase = new Float64Array(n);
+-    this.continuityBase = new Float64Array(n);
++    const { previous, fidelity, continuity } = solveEvaluator(inputs, forest, options);
++    this.fidelityBase = fidelity;
++    this.continuityBase = continuity;
+     this.previousLevel = new Int32Array(n).fill(-1);
+     this.previousMatches = new Uint8Array(n);
+     this.external = new Uint8Array(n);
+     this.hashA = new Uint32Array(n + 1);
+     this.hashB = new Uint32Array(n + 1);
+     const presentation = options.presentation;
+-    const previous = presentation
+-      ? presentedLeavesByIndex(presentation.leaves, forest, options) as readonly (PresentedLeaf | undefined)[]
+-      : null;
+     const currentSeq = presentation?.currentSeq ?? 0;
+-    let age = 0;
+     const view = new DataView(new ArrayBuffer(8));
+     const bits = (value: number): [number, number] => {
+       view.setFloat64(0, value);
+@@ -282,13 +274,8 @@ export class SubtreeMemoSolver {
+     };
+     for (let i = n - 1; i >= 0; i--) {
+       const leaf = this.leaves[i];
+-      const midpoint = age + leaf.rawTokens / 2;
+-      age += leaf.rawTokens;
+-      const chunk = chunks.get(leaf.id)!;
+-      this.fidelityBase[i] = fidelityLeafBase(chunk, newest, this.policy);
+-      const entry = previous?.[i];
++      const entry = previous[i];
+       if (entry) {
+-        this.continuityBase[i] = continuityLeafBase(chunk, entry, currentSeq, midpoint, this.policy);
+         this.previousLevel[i] = entry.level;
+         const at = leaf.availableLevels.indexOf(entry.level);
+         this.previousMatches[i] = at >= 0 && leaf.repHashes[at] === entry.repHash ? 1 : 0;
+@@ -319,7 +306,7 @@ export class SubtreeMemoSolver {
+     }
+     if (this.diag && process.env.KVU_SUBTREE_DIAG_LEAF) {
+       for (const i of process.env.KVU_SUBTREE_DIAG_LEAF.split(',').map(Number)) {
+-        const leaf = this.leaves[i]; const entry = previous?.[i];
++        const leaf = this.leaves[i]; const entry = previous[i];
+         let midpoint = 0; for (let j = n - 1; j > i; j--) midpoint += this.leaves[j].rawTokens; midpoint += leaf.rawTokens / 2;
+         console.error(`[kvu-subtree] leaf ${i} ${leaf.id} raw=${leaf.rawTokens} fid=${this.fidelityBase[i]} cont=${this.continuityBase[i]} prev=${entry ? `${entry.level}/${entry.lastChangedSeq}` : '-'} currentSeq=${currentSeq} midpoint=${midpoint.toFixed(0)} banded=${bandedAge(midpoint, this.policy.ageBandSteps).toFixed(0)}`);
+       }
+@@ -415,7 +402,7 @@ export class SubtreeMemoSolver {
+     }
+     options.onProgress?.({ phase: 'propagated', elapsedMs: performance.now() - this.started, states: this.states, labels: labels.length });
+ 
+-    const evaluator = new TerminalPolicyEvaluator(this.inputs, forest, options);
++    const evaluator = solveEvaluator(this.inputs, forest, options);
+     const terminal: { trace: FrontierTraceSource; tokens: number }[] = [];
+     for (const label of labels) {
+       const finished = this.emitTail(label);
+diff --git a/src/adaptive/kv-unified-terminal.ts b/src/adaptive/kv-unified-terminal.ts
+index fba664f625755fd0e455a0f548bfd80e2e05a63d..26d5d4435a063551a062570c12fcddc0da03c11d 100644
+--- a/src/adaptive/kv-unified-terminal.ts
++++ b/src/adaptive/kv-unified-terminal.ts
+@@ -52,37 +52,17 @@ interface EvaluatorStructure {
+ 
+ const structures = new WeakMap<object, EvaluatorStructure>();
+ 
+-const presentedByScope = new WeakMap<object, {
+-  presentation: ReadonlyMap<string, PresentedLeaf>; ownership: object;
+-  leaves: readonly CanonicalLeaf[]; previous: (PresentedLeaf | undefined)[];
+-}>();
++const evaluators = new WeakMap<object, TerminalPolicyEvaluator>();
+ 
+-/** The accepted presentation's entry per leaf position of `forest`, looked
+- * up once per solve (`scope` is the solve's options object) and shared by
+- * the certificate and the evaluators of that solve. A later solve reads the
+- * map again, so a caller that mutates its map between solves is seen. The
+- * array is not to be mutated. */
+-export function presentedLeavesByIndex(
+-  presentation: ReadonlyMap<string, PresentedLeaf>,
+-  forest: CanonicalSummaryForest,
+-  scope: object,
+-): readonly (PresentedLeaf | undefined)[] {
+-  const leaves = forest.orderedLeaves();
+-  const known = presentedByScope.get(scope);
+-  if (known && known.presentation === presentation && known.ownership === forest.ownership && known.leaves.length === leaves.length) {
+-    // Positions below the full build's count carry the same ids in every
+-    // forest of this ownership; only appended ones are compared.
+-    let same = true;
+-    for (let i = forest.baseLeafCount; same && i < leaves.length; i++) {
+-      const a = known.leaves[i], b = leaves[i];
+-      same = a === b || a.id === b.id;
+-    }
+-    if (same) return known.previous;
+-  }
+-  const previous: (PresentedLeaf | undefined)[] = new Array(leaves.length);
+-  for (let i = 0; i < leaves.length; i++) previous[i] = presentation.get(leaves[i].id);
+-  presentedByScope.set(scope, { presentation, ownership: forest.ownership, leaves, previous });
+-  return previous;
++/** The evaluator of one solve (`options` is the solve's options object),
++ * shared by the certificate and the search. A later solve builds its own, so
++ * a caller that mutates its presentation map between solves is seen. */
++export function solveEvaluator(inputs: PickerInputs, forest: CanonicalSummaryForest, options: ExactPolicySolveOptions): TerminalPolicyEvaluator {
++  const known = evaluators.get(options);
++  if (known && known.inputs === inputs && known.forest === forest) return known;
++  const evaluator = new TerminalPolicyEvaluator(inputs, forest, options);
++  evaluators.set(options, evaluator);
++  return evaluator;
+ }
+ 
+ interface CompiledAction {
+@@ -116,8 +96,11 @@ export class TerminalPolicyEvaluator {
+     otherLevels?: Map<number, CompiledAction>;
+   }>();
+   private readonly stride: number;
+-  private readonly fidelity: Float64Array;
+-  private readonly continuity: Float64Array;
++  /** Per leaf: its accepted entry, `fidelityLeafBase` and `continuityLeafBase`. */
++  readonly previous: readonly (PresentedLeaf | undefined)[];
++  readonly fidelity: Float64Array;
++  readonly continuity: Float64Array;
++  private readonly distance: Float64Array;
+   private readonly matches: Uint8Array;
+   private readonly levels: Uint8Array | Uint32Array;
+   private readonly representations: Uint32Array;
+@@ -140,7 +123,7 @@ export class TerminalPolicyEvaluator {
+   private evaluations = 0;
+   readonly cacheRelevant: boolean;
+ 
+-  constructor(private readonly inputs: PickerInputs, private readonly forest: CanonicalSummaryForest,
++  constructor(readonly inputs: PickerInputs, readonly forest: CanonicalSummaryForest,
+     private readonly options: ExactPolicySolveOptions) {
+     this.policy = normalizePolicy(options.policy);
+     this.maxTokens = options.maxTokens;
+@@ -160,10 +143,10 @@ export class TerminalPolicyEvaluator {
+     const summaries = forest.allSummaries();
+     this.stride = 1 + summaries.reduce((max, summary) => Math.max(max, summary.level), 0);
+     this.levels = this.stride <= 256 ? new Uint8Array(this.chunks.length) : new Uint32Array(this.chunks.length);
+-    this.fidelity = new Float64Array(this.chunks.length * this.stride);
+-    this.continuity = new Float64Array(this.fidelity.length);
+-    this.matches = new Uint8Array(this.fidelity.length);
+-    this.representations = new Uint32Array(this.fidelity.length);
++    this.fidelity = new Float64Array(this.chunks.length);
++    this.continuity = new Float64Array(this.chunks.length);
++    this.matches = new Uint8Array(this.chunks.length * this.stride);
++    this.representations = new Uint32Array(this.matches.length);
+     const summaryCode = new Map(summaries.map((summary, i) => [summary.id, this.chunks.length + i + 1]));
+     this.headCode = this.chunks.length + summaries.length + 1;
+     this.tailCode = this.headCode + 1;
+@@ -254,7 +237,7 @@ export class TerminalPolicyEvaluator {
+         for (let at = 0, end = leafCount * this.stride; at < end; at++) if (codes[at] > leafCount) codes[at] += shift;
+       }
+     }
+-    const distance = new Float64Array(this.fidelity.length);
++    const distance = this.distance = new Float64Array(this.matches.length);
+     if (structure) distance.set(structure.distance.subarray(0, Math.min(structure.distance.length, distance.length)));
+     const known = structure?.leaves ?? [];
+     const knownPrevious = structure?.previous ?? [];
+@@ -279,15 +262,14 @@ export class TerminalPolicyEvaluator {
+     const newest = this.chunks.at(-1)?.sequence ?? 0;
+     const currentSeq = presentation?.currentSeq ?? 0;
+     const nextLeaves: (CanonicalLeaf | undefined)[] = new Array(n);
+-    const nextPrevious: (PresentedLeaf | undefined)[] = new Array(n);
+-    const previousAt = presentation && fromForest ? presentedLeavesByIndex(presentation.leaves, forest, options) : null;
++    const nextPrevious: (PresentedLeaf | undefined)[] = this.previous = new Array(n);
+     let age = 0;
+     for (let i = n - 1; i >= 0; i--) {
+       const chunk = this.chunks[i];
+       const midpoint = age + chunk.rawTokens / 2;
+       age += chunk.rawTokens;
+       const leaf = fromForest ? leaves[i] : forest.leaf(chunk.id)!;
+-      const previous = previousAt ? previousAt[i] : presentation?.leaves.get(chunk.id);
++      const previous = presentation?.leaves.get(chunk.id);
+       this.unitTokens[i + 1] = chunk.rawTokens;
+       this.unitKeys[i + 1] = chunk.id;
+       this.unitKinds[i + 1] = 'raw';
+@@ -296,27 +278,16 @@ export class TerminalPolicyEvaluator {
+       nextPrevious[i] = previous;
+       // The level-independent factors once per leaf; the per-level loss is
+       // the same product as the policy functions, in the same order.
+-      const fidelityBase = leaf.externallyAccounted ? 0 : fidelityLeafBase(chunk, newest, this.policy);
+-      const continuityBase = previous ? continuityLeafBase(chunk, previous, currentSeq, midpoint, this.policy) : 0;
+-      if (known[i] === leaf && knownPrevious[i] === previous) {
+-        for (const level of leaf.allowedLevels) {
+-          const at = i * this.stride + level;
+-          this.fidelity[at] = leaf.externallyAccounted ? 0 : fidelityBase * level;
+-          const d = distance[at];
+-          this.continuity[at] = d === 0 ? 0 : continuityBase * d;
+-        }
+-        continue;
+-      }
++      this.fidelity[i] = fidelityLeafBase(chunk, newest, this.policy);
++      this.continuity[i] = previous ? continuityLeafBase(chunk, previous, currentSeq, midpoint, this.policy) : 0;
++      if (known[i] === leaf && knownPrevious[i] === previous) continue;
+       for (const level of leaf.allowedLevels) {
+         const at = i * this.stride + level;
+         const slot = leaf.availableLevels.indexOf(level);
+         const summary = slot > 0 ? leaf.summaryIds[slot - 1] : undefined;
+         const hash = leaf.repHashes[slot];
+-        this.fidelity[at] = leaf.externallyAccounted ? 0 : fidelityBase * level;
+-        const d = !previous || (hash === previous.repHash && level === previous.level) ? 0
++        distance[at] = !previous || (hash === previous.repHash && level === previous.level) ? 0
+           : Math.max(1, Math.abs(level - previous.level));
+-        distance[at] = d;
+-        this.continuity[at] = d === 0 ? 0 : continuityBase * d;
+         this.matches[at] = !previous || (previous.level === level && previous.repHash === hash) ? 1 : 0;
+         this.representations[at] = leaf.externallyAccounted ? 0 :
+           (chunk.pinned || level === 0 ? i + 1 : summaryCode.get(summary!)!);
+@@ -347,7 +318,7 @@ export class TerminalPolicyEvaluator {
+     for (const id of ids) {
+       const index = this.leafIndex(id)!;
+       const at = index * this.stride + level;
+-      fidelity += this.fidelity[at]; continuity += this.continuity[at];
++      fidelity += this.fidelity[index] * level; continuity += this.continuity[index] * this.distance[at];
+       matches &&= this.matches[at] === 1;
+       const code = this.representations[at];
+       if (code) units.set(code, Math.min(units.get(code) ?? Infinity, index));
+@@ -485,9 +456,9 @@ export class TerminalPolicyEvaluator {
+     // These directions deliberately match the existing oracle's FP sums.
+     for (let i = 0, j = this.chunks.length - 1; i < this.chunks.length; i++, j--) {
+       const at = i * this.stride + this.levels[i];
+-      fidelityLoss += this.fidelity[at];
++      fidelityLoss += this.fidelity[i] * this.levels[i];
+       matchesPresentation &&= this.matches[at] === 1;
+-      continuityLoss += this.continuity[j * this.stride + this.levels[j]];
++      continuityLoss += this.continuity[j] * this.distance[j * this.stride + this.levels[j]];
+       if (warm) {
+         const code = this.representations[at];
+         if (code !== 0 && this.emitted[code] !== generation) {
+diff --git a/src/context-manager.ts b/src/context-manager.ts
+index c7e847d557108b3072e625feb4e1cbe634462052..84ef33665e6ec8728af0b0bf329268a0543dcbe6 100644
+--- a/src/context-manager.ts
++++ b/src/context-manager.ts
+@@ -582,7 +582,7 @@ function rowsOfTheMessage(ids: readonly MessageId[]): string {
+  * inspection remain available for recovery with switchBranch() or
+  * setStrategy(). So do compression holds (holdCompression,
+  * releaseCompression) and request settings (setToolDefinitions,
+- * setSystemPrompt): they live in memory, and the strategy hears of a released
++ * setSystemPrompt, replaceSystemPrompt): they live in memory, and the strategy hears of a released
+  * hold only once an attempt succeeds. So do the window's writes (presentRows,
+  * retractRows, retractRemoved, retractAbsentRows), which require only an open
+  * manager: they change the window the strategy reads, and the strategy
+@@ -4783,12 +4783,23 @@ export class ContextManager {
+    * conduct live in system voice, serving it at all is what keeps the
+    * summarizer the same agent as the one whose memory it writes. Never
+    * called, or called only with an empty value, leaves mint requests in
+-   * their no-system-prompt shape.
++   * their no-system-prompt shape. An empty value is ignored, so a push that
++   * is momentarily empty doesn't blank the prompt; a host whose value is
++   * authoritative, "none" included, calls replaceSystemPrompt.
+    */
+   setSystemPrompt(text: string | undefined): void {
+     if (text && text.length > 0) this.systemPrompt = text;
+   }
+ 
++  /**
++   * Host hook: replace the recorded system prompt outright. Unlike
++   * setSystemPrompt, an empty or undefined value clears it. A mint already
++   * in flight keeps the prompt it was built with.
++   */
++  replaceSystemPrompt(text: string | undefined): void {
++    this.systemPrompt = text && text.length > 0 ? text : undefined;
++  }
++
+   private createStrategyContext(): StrategyContext {
+     const self = this;
+     return {
+@@ -5711,7 +5722,7 @@ export class ContextManager {
+    * close() with an app-owned store, not with one the manager owned, which
+    * close() closes. describeRenderedForms(), which reads the strategy's
+    * declared forms, and the manager's own setters, such as
+-   * setSystemPrompt(), still answer, and releaseCompression() still doesn't
++   * setSystemPrompt() and replaceSystemPrompt(), still answer, and releaseCompression() still doesn't
+    * throw. close() throws the store's own error when closing a store the
+    * manager owns fails at its final sync; the store is closed all the same.
+    * A second close() does nothing. A close() from inside a listener (onMessage,
+diff --git a/src/normalize-tool-messages.ts b/src/normalize-tool-messages.ts
+index f2636dac7fe544d9e7673b79e7357ee9eb1a3455..43573f91302eef4293156d9ebd3c7e8f5e7d82eb 100644
+--- a/src/normalize-tool-messages.ts
++++ b/src/normalize-tool-messages.ts
+@@ -122,9 +122,16 @@ export function answeredCallIndexes(blocks: readonly ContentBlock[]): Array<numb
+  * case AND the very-last-message case AND any future not-yet-anticipated
+  * source of unpaired blocks. Anything more specific would mislead the
+  * debugger reading the compressed conversation later.
++ *
++ * A result whose call is in `stored`, the store's messages, goes as text
++ * instead of being dropped. A chunk can end between the results of parallel
++ * calls, and the summarizer would never see the later ones. A call in one of
++ * the `held` messages is given by its id alone: the request leaves those out.
+  */
+ export function stripUnpairedToolBlocks<T extends { participant: string; content: ContentBlock[] }>(
+   messages: readonly T[],
++  stored: ReadonlyArray<{ id: string; content: ContentBlock[] }> = [],
++  held: ReadonlySet<string> = new Set(),
+ ): Array<{ participant: string; content: ContentBlock[] }> {
+   const starts: number[] = [];
+   const blocks: ContentBlock[] = [];
+@@ -138,9 +145,15 @@ export function stripUnpairedToolBlocks<T extends { participant: string; content
+     paired.add(call);
+     paired.add(at);
+   });
++  let calls: ReturnType<typeof storedCalls> | undefined;
+   return messages.map((msg, m) => {
+-    const trimmed = msg.content.filter((block, b) => (block.type === 'tool_use' || block.type === 'tool_result' ? paired.has(starts[m]! + b) : true));
+-    if (trimmed.length === msg.content.length) {
++    let stripped = false;
++    const trimmed = msg.content.flatMap((block, b): ContentBlock[] => {
++      if ((block.type !== 'tool_use' && block.type !== 'tool_result') || paired.has(starts[m]! + b)) return [block];
++      stripped = true;
++      return block.type === 'tool_result' ? lateResultAsText(block, (calls ??= storedCalls(stored, held))) : [];
++    });
++    if (!stripped) {
+       return { participant: msg.participant, content: msg.content };
+     }
+     return {
+@@ -154,3 +167,33 @@ export function stripUnpairedToolBlocks<T extends { participant: string; content
+     };
+   });
+ }
++
++type ToolUse = Extract<ContentBlock, { type: 'tool_use' }>;
++type ToolResult = Extract<ContentBlock, { type: 'tool_result' }>;
++
++/** The ids of the stored calls, and the call each stored result answers (answeredCallIndexes), unless a held message has it. */
++function storedCalls(stored: ReadonlyArray<{ id: string; content: ContentBlock[] }>, held: ReadonlySet<string>) {
++  const latest = new Map<string, ToolUse | undefined>();
++  const answered = new Map<ToolResult, ToolUse | undefined>();
++  for (const msg of stored) {
++    for (const block of msg.content) {
++      if (block.type === 'tool_use') latest.set(block.id, held.has(msg.id) ? undefined : block);
++      else if (block.type === 'tool_result') answered.set(block, latest.get(block.toolUseId));
++    }
++  }
++  return { ids: latest, answered };
++}
++
++/** A result sent apart from its call, as text that names the call or gives its id, or nothing where no stored call has that id. */
++function lateResultAsText(result: ToolResult, calls: ReturnType<typeof storedCalls>): ContentBlock[] {
++  if (!calls.ids.has(result.toolUseId)) return [];
++  const call = calls.answered.get(result);
++  const named = call ? `${call.name} ${JSON.stringify(call.input)}` : result.toolUseId;
++  const content: ContentBlock[] = typeof result.content === 'string' ? [{ type: 'text', text: result.content }] : result.content;
++  return [
++    { type: 'text', text: `[${result.isError ? 'Error' : 'Result'} from an earlier tool call: ${named}]\n` },
++    // Quoted, so no line of a tool's output can pass for a message. Formatters can refuse other blocks outside a result.
++    ...content.map((block): ContentBlock => block.type === 'image' ? block
++      : { type: 'text', text: block.type === 'text' ? JSON.stringify(block.text) : `[${block.type} not shown]` }),
++  ];
++}
+diff --git a/src/strategies/autobiographical.ts b/src/strategies/autobiographical.ts
+index 4fc1046bf2ef6220b6ac5beab014bce9de716891..c267e7f52e1b43334c5c50fdf6dc590c0da9ccec 100644
+--- a/src/strategies/autobiographical.ts
++++ b/src/strategies/autobiographical.ts
+@@ -86,10 +86,7 @@ import { heldLevelPin, CanonicalSummaryForest } from '../adaptive/kv-unified.js'
+ import { SummaryTree } from '../adaptive/summary-tree.js';
+ import { renderLayout, type RenderLayout } from '../adaptive/render-offsets.js';
+ import { describeFoldDiff, formatFoldDiff, type FoldDiff, type RequestDivergence } from '../adaptive/fold-diff.js';
+-import {
+-  KvUnifiedReceiptChain,
+-  type SerializedReceiptChain,
+-} from '../adaptive/kv-unified-receipts.js';
++import { KvUnifiedReceiptChain, LeafBaseMismatchError } from '../adaptive/kv-unified-receipts.js';
+ import type { CacheRenderRecord, PresentedLeaf, ProviderCacheReference } from '../adaptive/kv-unified-policy.js';
+ import { OldestFirstStrategy } from '../adaptive/strategies/oldest-first.js';
+ import type {
+@@ -2648,6 +2645,8 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+   protected get locksStateId(): string { return `${this.ns}/autobio:locks`; }
+   protected get calibrationStateId(): string { return `${this.ns}/autobio:calibration`; }
+   protected get kvUnifiedReceiptStateId(): string { return `${this.ns}/kvunified:presentation-receipt`; }
++  /** The leaf table a format-3 receipt builds on, rewritten only at compaction. */
++  protected get kvUnifiedLeafBaseStateId(): string { return `${this.ns}/kvunified:presentation-leaf-base`; }
+   private kvUnifiedReceipts = new KvUnifiedReceiptChain();
+   /** A persisted kv-unified receipt was found while loading under another
+    * folding strategy; superseded at this strategy's first presentation. */
+@@ -3360,6 +3359,7 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+         `${ns}/autobio:calibration`,
+         `${ns}/autobio:merge-quarantine`,
+         `${ns}/kvunified:presentation-receipt`,
++        `${ns}/kvunified:presentation-leaf-base`,
+       ],
+       statePrefixes: [],
+     };
+@@ -3901,6 +3901,12 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+     if (!rec) return;
+     rec.compressed = true;
+     rec.summaryId = summaryId;
++    // A rebuild during the call replaced the chunk object: the new one is done too.
++    const standing = this.chunks.find((chunk) => chunk.recordId === recordId);
++    if (standing) {
++      standing.compressed = true;
++      standing.summaryId = summaryId;
++    }
+     if (!this.store) return;
+     const store = this.store;
+     const stored = store.getStateJson(this.chunksStateId);
+@@ -3957,6 +3963,10 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+         id: this.kvUnifiedReceiptStateId,
+         strategy: 'snapshot',
+       });
++      registerState({
++        id: this.kvUnifiedLeafBaseStateId,
++        strategy: 'snapshot',
++      });
+     }
+     registerState({
+       id: this.counterStateId,
+@@ -4181,16 +4191,20 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+     }
+     if (this.config.foldingStrategy === 'kv-unified') {
+       if (!options.keepKvUnifiedPresentation) {
+-        const receiptState = this.store.getStateJson(this.kvUnifiedReceiptStateId);
+-        this.kvUnifiedReceipts = receiptState && typeof receiptState === 'object'
+-          ? KvUnifiedReceiptChain.deserialize(receiptState as unknown as SerializedReceiptChain)
+-          : new KvUnifiedReceiptChain();
++        this.kvUnifiedReceipts = this.restoreKvUnifiedReceipts(this.store);
+         this.kvUnifiedDraft = null;
+         this.kvUnifiedPendingDraft = null;
+         this.kvUnifiedPendingLayout = null;
+         this.kvUnifiedPendingMarkerUnitIndices = [];
+         this.kvUnifiedPendingImmutablePrefixHash = null;
+         this.kvUnifiedPendingRender = null;
++      } else {
++        // Another instance on this store may have compacted since this
++        // chain last wrote the base slot: then the next persist writes the
++        // base again rather than build on one the slot no longer holds.
++        const persisted = this.kvUnifiedReceipts.persistedLeafState;
++        const slot = this.store.getStateJson(this.kvUnifiedLeafBaseStateId) as { receiptHash?: unknown } | null;
++        if (persisted && slot?.receiptHash !== persisted.baseReceiptHash) this.kvUnifiedReceipts.forgetPersistedBase();
+       }
+     } else {
+       // A presentation receipt is kv-unified's record of the LAST accepted
+@@ -4774,40 +4788,36 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+    * every compile.
+    */
+   /**
+-   * The persisted summary list, for callers that only read it (findExactL1,
+-   * persistedCanonicalSummariesById), shared while the slot's head stays
++   * The persisted summary list, for callers that only read it, shared while the slot's head stays
+    * where it was: one compression read the whole list several times
+    * (11-20 s of main-thread time in 8 minutes on a 276k-message resident).
+-   * Held by a WeakRef, so the copy costs no memory the collector wants.
++   * Only the newest copy is held, until this job ends. (A new WeakRef keeps every copy until then.)
+    * Callers must not mutate what it returns.
+    */
+-  private _persistedSummariesMemo: { branch: string; head: number; value: WeakRef<object> | null; raw: unknown } | null = null;
++  private _persistedSummariesMemo: { branch: string; head: number; value: unknown } | null = null;
+   private readPersistedSummariesShared(): unknown {
+     const store = this.store;
+     if (!store) return undefined;
+     const heads = store as { stateHeadOffset?: (id: string) => number | null };
+-    if (typeof heads.stateHeadOffset !== 'function' || typeof WeakRef !== 'function') {
++    if (typeof heads.stateHeadOffset !== 'function') {
+       return store.getStateJson(this.summariesStateId);
+     }
+     const branch = store.currentBranch().id;
+     const head = heads.stateHeadOffset(this.summariesStateId) ?? -1;
+-    const memo = this._persistedSummariesMemo;
+-    if (memo && memo.branch === branch && memo.head === head) {
+-      if (memo.value === null) return memo.raw;
+-      const held = memo.value.deref();
+-      if (held !== undefined) return held;
++    if (this._persistedSummariesMemo?.branch === branch && this._persistedSummariesMemo.head === head) {
++      return this._persistedSummariesMemo.value;
+     }
++    this._persistedSummariesMemo = null; // before the read, so the old copy can go
+     const value = store.getStateJson(this.summariesStateId);
+-    this._persistedSummariesMemo = value !== null && typeof value === 'object'
+-      ? { branch, head, value: new WeakRef(value), raw: undefined }
+-      : { branch, head, value: null, raw: value };
++    this._persistedSummariesMemo = { branch, head, value };
++    setImmediate(() => { this._persistedSummariesMemo = null; });
+     return value;
+   }
+ 
+   private findExactL1(chunkIdKey: string): SummaryEntry | undefined {
+     const held = this.heldExactL1(chunkIdKey);
+     if (held) return held;
+-    const persisted = this.readPersistedSummariesShared();
++    const persisted = this.readStoredSummaries();
+     if (!Array.isArray(persisted)) return undefined;
+     const written = (persisted as Array<SummaryEntry | null>).some(
+       (summary) => summary?.level === 1 && isIdList(summary.sourceIds) && summary.sourceIds.join(':') === chunkIdKey,
+@@ -5004,7 +5014,7 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+    * authored node identity.
+    */
+   private persistedCanonicalSummariesById(): Map<string, SummaryEntry> {
+-    const stored = this.readPersistedSummariesShared();
++    const stored = this.readStoredSummaries();
+     if (!Array.isArray(stored)) return new Map();
+     const copiesById = new Map<string, SummaryEntry[]>();
+     for (const alternate of stored as Array<SummaryEntry | null>) {
+@@ -7690,24 +7700,19 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+ 
+   protected setMergedInto(entry: SummaryEntry, mergedIntoId: string): void {
+     this.requireBranchMutation('setMergedInto');
+-    entry.mergedInto = mergedIntoId;
+-    this.writeStoredSummary(entry, 'setMergedInto', 'merge state');
++    // A load during the merge's call replaces the sources it was given: mark the copy held now.
++    const held = this.summaryById(entry.id) ?? entry;
++    held.mergedInto = mergedIntoId;
++    this.writeStoredSummary(held, 'setMergedInto', 'merge state');
+   }
+ 
+   /** Write a summary this instance changed in memory over every stored copy of it. */
+   private writeStoredSummary(entry: SummaryEntry, operation: string, what: string): void {
+     if (!this.store) return;
+-    // Resolve the log position by ID against the PERSISTED array — never by
+-    // in-memory index. loadPersistedState now drops empty and unreadable
+-    // summaries and persists the canonical array, so its mirror matches the
+-    // log on load. Cross-instance appends can still change the log afterward.
+-    // Before that canonical repair, editing by in-memory index wrote
+-    // merge-updates onto NEIGHBORING entries, silently
+-    // clobbering them (4 summaries lost in the 2026-07 Lena incident, leaving
+-    // duplicate-id copies with diverging mergedInto). Update every stored
+-    // copy with this id so past duplicates converge too.
++    // The position comes from the stored list, or from memory only while that is the same list
++    // (heldList): a place in a list that differs is a neighbour's row. Every stored copy is updated.
+     const store = this.store;
+-    const stored = store.getStateJson(this.summariesStateId);
++    const stored = this.heldList(this.summariesStateId, this.summaries) ? this.summaries : store.getStateJson(this.summariesStateId);
+     if (!Array.isArray(stored)) {
+       this.heldAsStoredAt.delete(this.summariesStateId);
+       return;
+@@ -7846,7 +7851,7 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+   private readMergeLineage(view?: MergeOfferView): MergeOfferView['lineage'] {
+     if (!this.store) return undefined;
+     if (view?.lineage !== undefined) return view.lineage;
+-    const stored = this.store.getStateJson(this.summariesStateId);
++    const stored = this.readPersistedSummariesShared();
+     const byId = Array.isArray(stored) ? new Map<string, SummaryEntry | undefined>() : null;
+     if (byId) for (const entry of stored as SummaryEntry[]) {
+       // Do not authorize against one arbitrarily chosen copy.
+@@ -8854,7 +8859,7 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+     this.refreshMergeQuarantine();
+     if (this.mergeQuarantine.size === 0) return;
+     // The local archive can predate a sibling's new summaries or parents.
+-    const stored = this.store?.getStateJson(this.summariesStateId);
++    const stored = this.readPersistedSummariesShared();
+     if (this.store && !Array.isArray(stored) && this.summaries.length > 0) return;
+     const summaries = Array.isArray(stored) ? stored as SummaryEntry[] : this.summaries;
+     const byId = new Map(summaries.filter((s) => s && typeof s.id === 'string').map((s) => [s.id, s]));
+@@ -9420,6 +9425,18 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+     return revision !== undefined && revision === this.heldAsStoredAt.get(stateId);
+   }
+ 
++  /** Whether `mirror` is the stored list, place for place. The lengths count too:
++   *  a load leaves an unreadable chunk record in the store and out of memory. */
++  private heldList(stateId: string, mirror: readonly unknown[]): boolean {
++    return this.stillHeldAsStored(stateId) && this.store!.getStateLen(stateId) === mirror.length;
++  }
++
++  /** The stored summaries, to read only: this instance's own list while it is the store's.
++   *  A check that decides a merge reads the store's copy (readPersistedSummariesShared). */
++  private readStoredSummaries(): unknown {
++    return this.heldList(this.summariesStateId, this.summaries) ? this.summaries : this.readPersistedSummariesShared();
++  }
++
+   /**
+    * One of this instance's writes of its summaries or chunk records, which
+    * memory has taken already, or takes as it returns (`write`). Where this
+@@ -9441,7 +9458,7 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+    * added. The store can fold a row this instance let go of in memory
+    * only, where its write threw and couldn't be read back (writeUnfolded),
+    * or one another instance took out whose own writes failed; the let-go
+-   * then writes the whole states without it, as the next open would
++   * then writes the states without it, as the next open would
+    * (releaseRowsThatLeft).
+    */
+   private takeUpStoreBeforeLetGo(leaving: Set<MessageId>, ctx: StrategyContext): MessageId[] {
+@@ -9662,13 +9679,8 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+    * changed, as the open changes one, never a summary in place.
+    *
+    * The summaries are written first, then the records, then the queue,
+-   * each a write of its own: the store writes no two states at once. Each
+-   * is set in memory once its write returns. A write that throws may have
+-   * landed first, so its state is read back, and memory takes what the
+-   * write put where the store holds it and keeps what it held where the
+-   * store doesn't; where the store can't be read to tell, memory takes
+-   * what the write put, so this instance writes nothing back that it let
+-   * go of (writeUnfolded). The writes after it aren't made. Should the
++   * each set in memory once written (writeUnfolded). Where a write throws,
++   * the ones after it aren't made. Should the
+    * records' write not follow, the open makes a record whose L1 it lacks
+    * compressible again (releaseUnsummarizedRecords) and, once a host
+    * presents, trims one whose rows the window holds apart to its
+@@ -9695,25 +9707,22 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+ 
+     const refolded: string[] = [];
+     const emptied: string[] = [];
+-    const records: ChunkRecord[] = [];
+-    for (const record of this.chunkRecords) {
++    const recordPlaces = this.chunkRecords.map((record): ChunkRecord | null => {
+       const kept = sourcesOf(record);
+-      if (kept === undefined && !(record.summaryId && dropped.has(record.summaryId))) {
+-        records.push(record);
+-        continue;
+-      }
++      if (kept === undefined && !(record.summaryId && dropped.has(record.summaryId))) return record;
+       const sourceIds = kept ?? record.sourceIds;
+       if (sourceIds.length === 0) {
+         emptied.push(record.id);
+-        continue;
++        return null;
+       }
+       const { summaryId: _summaryId, ...rest } = record;
+-      records.push({ ...rest, sourceIds, compressed: false });
+       refolded.push(record.id);
+-    }
++      return { ...rest, sourceIds, compressed: false };
++    });
+ 
+     const orphaned: string[] = [];
+-    const summaries = dropped.size === 0 ? this.summaries : this.summaries.filter((summary) => !dropped.has(summary.id)).map((summary) => {
++    const summaryPlaces = this.summaries.map((summary): SummaryEntry | null => {
++      if (dropped.has(summary.id)) return null;
+       const pointers = (['parentId', 'mergedInto'] as const).filter((field) => {
+         const pointer = summary[field] as unknown;
+         return typeof pointer === 'string' && dropped.has(pointer);
+@@ -9724,50 +9733,70 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+       orphaned.push(summary.id);
+       return copy;
+     });
+-    const mergeQueue = dropped.size === 0 ? this.mergeQueue : this.mergeQueue.filter((merge) => !merge.sourceIds.some((id) => dropped.has(id)));
++    const queuePlaces = this.mergeQueue.map((merge) => (merge.sourceIds.some((id) => dropped.has(id)) ? null : merge));
+ 
+     if (dropped.size > 0) {
+-      this.writeUnfolded(this.summariesStateId, summaries, () => { this.summaries = summaries; });
++      this.writeUnfolded(this.summariesStateId, this.summaries, summaryPlaces, (kept) => { this.summaries = kept; });
+     }
+     if (refolded.length > 0 || emptied.length > 0) {
+-      this.writeUnfolded(this.chunksStateId, records, () => { this.chunkRecords = records; });
++      this.writeUnfolded(this.chunksStateId, this.chunkRecords, recordPlaces, (kept) => { this.chunkRecords = kept; });
+     }
+-    if (mergeQueue.length !== this.mergeQueue.length) {
+-      this.writeUnfolded(this.mergeQueueStateId, mergeQueue, () => { this.mergeQueue = mergeQueue; });
++    if (queuePlaces.includes(null)) {
++      this.writeUnfolded(this.mergeQueueStateId, this.mergeQueue, queuePlaces, (kept) => { this.mergeQueue = kept; });
+     }
+     return { dropped: [...dropped], orphaned, refolded, emptied };
+   }
+ 
+   /**
+-   * One of unfold's writes: `value` to the state `stateId`, then `take`,
+-   * which sets it in memory. A write can land in the store and then throw,
+-   * so where it throws the state is read back: memory takes `value` where
+-   * the store holds it, and keeps what it held where the store doesn't.
+-   * The read is compared with `value` as the store keeps it, a lone
+-   * surrogate half in a string as U+FFFD (storedCanonicalJson), so a
+-   * summary's text that holds one doesn't read as a write that didn't land.
+-   * Where the read throws too, memory takes `value`, the side of the
+-   * let-go: it then holds nothing the unfold dropped, so no later write of
+-   * that state from memory puts it back; what the store may still hold,
+-   * the next let-go repairs (onRetracted finds the store apart from memory,
+-   * takes it up and lets go of each row out of the window it still folds),
+-   * or the next open, as after a stop between the writes. The write's own
+-   * error is thrown on, so the writes after it aren't made.
++   * One of unfold's writes. `places` is the list `held` place for place: null
++   * where an entry goes, a copy where one changes. `take` sets the rest in
++   * memory.
++   *
++   * Where the store holds the list too (heldList), only those entries are
++   * written: the changed ones first, then the ones that go, last first, so a
++   * summary goes before those it was made from. The next open finishes what a
++   * stop between two of them leaves (settleStoredSummaries,
++   * releaseUnsummarizedRecords, releaseRowsThatLeft, demoteSplitSummaries).
++   *
++   * A write can land and then throw. Memory keeps `held` only where the store
++   * still reads as it, so no later write puts back an entry that was let go.
+    */
+-  private writeUnfolded(stateId: string, value: unknown, take: () => void): void {
++  private writeUnfolded<T extends object>(
++    stateId: string,
++    held: readonly T[],
++    places: ReadonlyArray<T | null>,
++    take: (kept: T[]) => void,
++  ): void {
++    const kept = places.filter((entry): entry is T => entry !== null);
++    const byEntry = this.heldList(stateId, held);
+     try {
+-      this.writeHeldState(stateId, () => this.store?.setStateJson(stateId, value));
++      this.writeHeldState(stateId, () => {
++        if (!byEntry) {
++          this.store?.setStateJson(stateId, kept);
++          return;
++        }
++        places.forEach((entry, i) => {
++          if (entry !== null && entry !== held[i]) this.store!.editStateItem(stateId, i, storedJson(entry));
++        });
++        // A run at a time: a let-go of many rows drops long ones.
++        for (let i = places.length - 1; i >= 0; i--) {
++          if (places[i] !== null) continue;
++          const end = i + 1;
++          while (i > 0 && places[i - 1] === null) i--;
++          this.store!.redactStateItems(stateId, i, end);
++        }
++      });
+     } catch (error) {
+-      let landed = true;
++      let changed = true;
+       try {
+-        landed = canonicalJson(this.store?.getStateJson(stateId) ?? null) === storedCanonicalJson(value);
++        changed = canonicalJson(this.store?.getStateJson(stateId) ?? null) !== storedCanonicalJson(held);
+       } catch {
+         // The store can't say: the let-go's side.
+       }
+-      if (landed) take();
++      if (changed) take(kept);
+       throw error;
+     }
+-    take();
++    take(kept);
+   }
+ 
+   private windowGrew(operation: string, ctx: StrategyContext): void {
+@@ -10511,7 +10540,7 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+   private parentedMergeSources(sources: readonly SummaryEntry[]): string[] {
+     const parented = new Set(sources.filter((source) => getSummaryParentId(source)).map((source) => source.id));
+     const held = parented.size;
+-    const stored = this.store?.getStateJson(this.summariesStateId);
++    const stored = this.readPersistedSummariesShared();
+     let dropped = false;
+     if (Array.isArray(stored)) {
+       const ids = new Set(sources.map((source) => source.id));
+@@ -12730,7 +12759,7 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+       // (rebuildChunks tries to avoid this, but covers only the most common
+       // case). The API rejects any tool_use that isn't immediately followed
+       // by its tool_result, and any tool_result that doesn't follow a use.
+-      const cleaned = stripUnpairedToolBlocks(collapsed);
++      const cleaned = stripUnpairedToolBlocks(collapsed, allMessages, quarantinedIds);
+ 
+       return { llmMessages, sourceOnlyStartIndex, customOpening, cleaned, headCoveredSkipped };
+     };
+@@ -12764,7 +12793,7 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+     // system prompt, tools and output reserve. Images are priced at the
+     // store's estimate in both, though the request's inline image cap can
+     // replace some with placeholders. The raw's charge against the recall
+-    // budget also counts a pinned tool block whose partner isn't in the
++    // budget also counts a pinned tool call whose result isn't in the
+     // request, which the request drops; the request's own price, of
+     // built.cleaned, doesn't. So the gate errs toward recall. The request is
+     // priced with the longer of the lines a retry appends to the instruction
+@@ -12918,6 +12947,8 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+     if (sourceOnlyFallbackMessages) {
+       const sourceOnlyCleaned = stripUnpairedToolBlocks(
+         this.collapseConsecutiveMessages(splitMixedToolMessages(sourceOnlyFallbackMessages)),
++        allMessages,
++        quarantinedIds,
+       );
+       const sourceOnlyFallbackWireMessages = sourceOnlyCleaned
+         .map(m => ({ participant: m.participant, content: stripEmptyTextBlocks(m.content) }))
+@@ -14410,10 +14441,10 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+               ...subset.map((m) => ({ participant: m.participant, content: compressionInputContent(m.content) })),
+               { participant: 'Context Manager', content: [{ type: 'text', text: this.applyIdentityReminder(this.getCompressionInstruction(chunk, target), this.chunkIsWitnessed(chunk)) }] as ContentBlock[] },
+             ];
+-            const cleaned = stripUnpairedToolBlocks(this.collapseConsecutiveMessages(splitMixedToolMessages(msgs)));
++            const cleaned = stripUnpairedToolBlocks(this.collapseConsecutiveMessages(splitMixedToolMessages(msgs)), allMessages, quarantinedIds);
+             // runAttempt prepares this request before dispatch and trace hashing.
+             return {
+-              ...(ctx.systemPrompt ? { system: ctx.systemPrompt } : {}),
++              ...(request.system ? { system: request.system } : {}),
+               shedOversizeImages: true,
+               messages: cleaned.map((m) => ({ participant: m.participant, content: stripEmptyTextBlocks(m.content) })).filter((m) => m.content.length > 0),
+               config: structuredClone(request.config),
+@@ -16198,7 +16229,7 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+     // target, or the raw middle, follows the last ladder answer.
+     const split = splitMixedToolMessages(this.separateRecallAnswers(llmMessages));
+     const collapsed = this.collapseConsecutiveMessages(split);
+-    const cleaned = stripUnpairedToolBlocks(collapsed);
++    const cleaned = stripUnpairedToolBlocks(collapsed, allMessages, quarantinedIds);
+ 
+     // Final wire-shape messages. Sanitize: strip empty text blocks and drop
+     // any message left with no content (empty text reaches the API as a 400
+@@ -17130,7 +17161,7 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+       exactL1.add(summary.sourceIds.join(':'));
+     }
+     // tick adopts an exact L1 the store holds too (findExactL1).
+-    const persisted = this.store?.getStateJson(this.summariesStateId);
++    const persisted = this.readStoredSummaries();
+     for (const summary of Array.isArray(persisted) ? (persisted as SummaryEntry[]) : []) {
+       if (summary?.level === 1 && isIdList(summary.sourceIds)) exactL1.add(summary.sourceIds.join(':'));
+     }
+@@ -18802,10 +18833,25 @@ export class AutobiographicalStrategy implements ResettableStrategy {
+     this.persistKvUnifiedReceipts();
+   }
+ 
+-  /** Write the receipt chain snapshot (one entry per leaf: 75k entries, ~5 MB
+-   *  of JSON on a long history). */
++  /** A receipt whose leaf base another instance replaced restores as a
++   *  fresh chain; its first persist writes both slots again. */
++  private restoreKvUnifiedReceipts(store: JsStore): KvUnifiedReceiptChain {
++    const receiptState = store.getStateJson(this.kvUnifiedReceiptStateId);
++    if (!receiptState || typeof receiptState !== 'object') return new KvUnifiedReceiptChain();
++    try {
++      return KvUnifiedReceiptChain.restore(receiptState, () => store.getStateJson(this.kvUnifiedLeafBaseStateId));
++    } catch (error) {
++      if (!(error instanceof LeafBaseMismatchError)) throw error;
++      this.diag.error(`[autobiographical] ${error.message}; starting a fresh presentation chain`);
++      return new KvUnifiedReceiptChain();
++    }
++  }
++
++  /** Write the receipt chain; the leaf table goes to its own slot only at compaction. */
+   private persistKvUnifiedReceipts(): void {
+-    this.writeStateJson(this.kvUnifiedReceiptStateId, this.kvUnifiedReceipts.serialize());
++    this.kvUnifiedReceipts.persist((target, value) => {
++      this.writeStateJson(target === 'base' ? this.kvUnifiedLeafBaseStateId : this.kvUnifiedReceiptStateId, value);
++    });
+   }
+ 
+   /** JSON state write through the byte setter. Handing the native store a
+diff --git a/src/types/strategy.ts b/src/types/strategy.ts
+index 5e78ef142df0c5c3ae1effed10ecabeeb58ee2bd..27a14f3d0d22837239dd311b0fb4612e0de838ad 100644
+--- a/src/types/strategy.ts
++++ b/src/types/strategy.ts
+@@ -172,7 +172,8 @@ export interface StrategyContext {
+   tools?: ToolDefinition[];
+   /**
+    * The agent's live system prompt, as last supplied by the host (set on
+-   * every activation via ContextManager.setSystemPrompt). Memory-writing
++   * every activation via ContextManager.setSystemPrompt, or
++   * replaceSystemPrompt, which can clear it). Memory-writing
+    * requests serve it as their own system prompt: on hosts whose identity
+    * and conduct live in system voice, a summarizer that never sees it is a
+    * different agent from the one whose memory it writes, and merges
+diff --git a/test/adaptive/kv-unified-receipts.test.ts b/test/adaptive/kv-unified-receipts.test.ts
+index aaf41ad7a77161b007f4137583f5a177f1e1e153..8c8be910ac02da02ff172fc811d265cf3280f531 100644
+--- a/test/adaptive/kv-unified-receipts.test.ts
++++ b/test/adaptive/kv-unified-receipts.test.ts
+@@ -441,3 +441,195 @@ test('a legacy chain carrying a format-2 head (rollback, then upgrade) loads and
+   const broken = { ...rolledBack, head: { ...v2.head, changeRuns: undefined } };
+   assert.throws(() => KvUnifiedReceiptChain.deserialize(JSON.parse(JSON.stringify(broken))), /malformed head receipt/);
+ });
++
++type Slots = { receipt: unknown; base: unknown };
++type Write = { target: 'receipt' | 'base'; value: unknown };
++
++const sortedLeaves = (m: ReadonlyMap<string, PresentedLeaf>) => [...m].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
++const viaJson = <T>(value: T): T => JSON.parse(JSON.stringify(value));
++const restoreFrom = (slots: Slots) => KvUnifiedReceiptChain.restore(viaJson(slots.receipt), () => viaJson(slots.base ?? null));
++
++/** A long-session-shaped table: big folded runs plus a raw tail. */
++function sessionTable(n: number): Map<string, PresentedLeaf> {
++  const table = new Map<string, PresentedLeaf>();
++  for (let i = 0; i < n; i++) {
++    table.set(String(i), i < n - 40 ? leaf(`summary:L3-${Math.floor(i / 97)}`, 3, 1) : leaf(`raw:${i}`, 0, 1));
++  }
++  return table;
++}
++
++/** Drive a chain through `turns` accepts: every third repeats the layout (a
++ * keepalive / tool-loop call, which doesn't advance), the rest append two raw
++ * leaves and fold a few, and every 25th folds the whole raw tail. Calls
++ * `afterAccept` after each settled call. */
++function drive(chain: KvUnifiedReceiptChain, start: Map<string, PresentedLeaf>, turns: number, afterAccept: (turn: number) => void): void {
++  let table = new Map(start);
++  let next = table.size;
++  let layout = 0;
++  for (let turn = 1; turn <= turns; turn++) {
++    if (turn % 3 !== 0) {
++      table = new Map(table);
++      table.set(String(next), leaf(`raw:${next}`, 0, turn));
++      table.set(String(next + 1), leaf(`raw:${next + 1}`, 0, turn));
++      next += 2;
++      if (turn % 25 === 0) {
++        for (const [id, l] of table) if (l.level === 0) table.set(id, leaf(`summary:L1-${turn}`, 1, turn));
++      } else if (turn % 2 === 0) {
++        table.set(String(next - 9), leaf(`summary:L1-${turn}`, 1, turn));
++      }
++      layout++;
++    }
++    chain.begin({ submissionId: `s${turn}`, requestHash: `r${turn}`, layoutHash: `l${layout}`, leaves: table });
++    chain.accept(`s${turn}`, turn, { immutablePrefixHash: 'p', layout: { totalTokens: turn, units: [] }, markers: [] } as never);
++    afterAccept(turn);
++  }
++}
++
++test('format 3 writes the leaf table only at compaction, and every persisted state restores the live chain', () => {
++  const chain = new KvUnifiedReceiptChain();
++  const slots: Slots = { receipt: null, base: null };
++  const writes: Write[] = [];
++  const write = (target: 'receipt' | 'base', value: unknown) => {
++    writes.push({ target, value });
++    slots[target] = viaJson(value);
++  };
++  let fullBytes = 0;
++  let receiptBytes = 0;
++  drive(chain, sessionTable(5000), 300, () => {
++    const before = writes.length;
++    chain.persist(write);
++    fullBytes += JSON.stringify(chain.serialize()).length;
++    for (const w of writes.slice(before)) receiptBytes += JSON.stringify(w.value).length;
++    const restored = restoreFrom(slots);
++    assert.deepEqual(restored.head, chain.head);
++    assert.deepEqual(restored.cache, chain.cache);
++    assert.deepEqual(sortedLeaves(restored.leaves), sortedLeaves(chain.leaves));
++    const persisted = chain.persistedLeafState!;
++    assert.ok(persisted.deltas < 256 && persisted.deltaBytes * persisted.deltas <= 2 * persisted.baseBytes);
++  });
++  const bases = writes.filter((w) => w.target === 'base').length;
++  assert.equal(writes[0].target, 'base', 'a chain with no base writes one first');
++  assert.ok(bases >= 2 && bases <= 30, `the table is rewritten at compactions only (${bases} of 300 calls)`);
++  assert.ok(receiptBytes * 4 < fullBytes, `format 3 wrote ${receiptBytes} B where rewriting the table wrote ${fullBytes} B`);
++});
++
++test('format 3 restores after a crash at any point in its write sequence, starting from a format-2 receipt', () => {
++  const chain = new KvUnifiedReceiptChain();
++  chain.begin({ submissionId: 's0', requestHash: 'r0', layoutHash: 'l-start', leaves: sessionTable(800) });
++  chain.accept('s0', 0, null);
++  const initial: Slots = { receipt: viaJson(chain.serialize()), base: null };
++  const leavesAt = new Map<string | null, ReturnType<typeof sortedLeaves>>([[chain.head!.receiptHash, sortedLeaves(chain.leaves)]]);
++  const writes: Write[] = [];
++  drive(chain, chain.leaves as Map<string, PresentedLeaf>, 120, () => {
++    leavesAt.set(chain.head?.receiptHash ?? null, sortedLeaves(chain.leaves));
++    chain.persist((target, value) => writes.push({ target, value: viaJson(value) }));
++  });
++  assert.ok(writes.filter((w) => w.target === 'base').length >= 2, 'premise: compactions happened');
++  // Each prefix of the writes is what a crash after that write leaves on disk.
++  const slots: Slots = { ...initial };
++  for (let i = 0; i <= writes.length; i++) {
++    if (i > 0) slots[writes[i - 1].target] = writes[i - 1].value;
++    const restored = restoreFrom(slots);
++    const hash = restored.head?.receiptHash ?? null;
++    assert.equal(hash, (slots.receipt as { head: { receiptHash: string } }).head.receiptHash, `after write ${i}: the head in the slot`);
++    assert.deepEqual(sortedLeaves(restored.leaves), leavesAt.get(hash), `after write ${i}: the table at that head`);
++  }
++});
++
++test('format 3 resends what a failed write did not confirm', () => {
++  for (let failAt = 0; failAt < 12; failAt++) {
++    const chain = new KvUnifiedReceiptChain();
++    const slots: Slots = { receipt: null, base: null };
++    let n = 0;
++    const write = (target: 'receipt' | 'base', value: unknown) => {
++      if (n++ === failAt) throw new Error('injected write failure');
++      slots[target] = viaJson(value);
++    };
++    let failures = 0;
++    drive(chain, sessionTable(300), 60, () => {
++      try {
++        chain.persist(write);
++      } catch {
++        failures++;
++        return; // the chain stays live; the next call persists again
++      }
++      const restored = restoreFrom(slots);
++      assert.deepEqual(restored.head, chain.head, `failAt ${failAt}`);
++      assert.deepEqual(sortedLeaves(restored.leaves), sortedLeaves(chain.leaves), `failAt ${failAt}`);
++    });
++    assert.equal(failures, 1, 'premise: one write failed');
++  }
++});
++
++test('format 3 refuses a receipt its leaf-base slot cannot restore', () => {
++  const chain = new KvUnifiedReceiptChain();
++  const slots: Slots = { receipt: null, base: null };
++  const write = (target: 'receipt' | 'base', value: unknown) => { slots[target] = viaJson(value); };
++  drive(chain, sessionTable(50), 4, () => chain.persist(write));
++  const receipt = slots.receipt as Record<string, unknown>;
++  const base = slots.base as Record<string, unknown>;
++  const bad = (s: Slots, re: RegExp) => assert.throws(() => restoreFrom(s), re);
++  bad({ receipt, base: null }, /holds no format-3 leaf table/);
++  bad({ receipt, base: { ...base, format: 2 } }, /holds no format-3 leaf table/);
++  bad({ receipt, base: { ...base, receiptHash: 'another' } }, /leaf base is the table at receipt another/);
++  bad({ receipt: { ...receipt, leafBase: undefined }, base }, /without a leafBase reference/);
++  bad({ receipt: { ...receipt, leafDeltas: {} }, base }, /without a leafDeltas array/);
++  bad({ receipt: { ...receipt, leafBase: { receiptHash: 'h' }, leafDeltas: [{}] }, base: { ...base, receiptHash: 'h' } }, /leaf delta 0 is not an array/);
++  // `deserialize` alone never restores format 3: it has no leaf table.
++  assert.throws(() => KvUnifiedReceiptChain.deserialize(receipt as never), /unknown persisted shape \(format 3\)/);
++});
++
++test('format 3 refuses change lists a persisted receipt never carries, and bounds the table they build (R1-2)', () => {
++  const chain = new KvUnifiedReceiptChain();
++  const slots: Slots = { receipt: null, base: null };
++  chain.begin({ submissionId: 's1', requestHash: 'r1', layoutHash: 'l1', leaves: sessionTable(20) });
++  chain.accept('s1', 1, null);
++  chain.persist((target, value) => { slots[target] = viaJson(value); });
++  const receipt = slots.receipt as { head: { receiptHash: string }; leafBase: { receiptHash: string } };
++  assert.equal(receipt.leafBase.receiptHash, receipt.head.receiptHash, 'premise: a compacted receipt');
++  const addOne = [{ ids: ['900'], value: leaf('summary:900', 1, 2) }];
++  assert.throws(() => restoreFrom({ receipt: { ...receipt, leafDeltas: [addOne] }, base: slots.base }),
++    /change lists on top of the table at its own head/);
++  assert.throws(() => restoreFrom({ receipt: { ...receipt, head: null, leafDeltas: [addOne] }, base: slots.base }),
++    /no head, but with a leaf base or change lists/);
++  // Each list alone is under the cap; together they would build a table past it.
++  const half = Math.floor(MAX_DECODED_LEAVES / 2) + 1;
++  const wide = (from: number) => [{ ids: [String(from), -(half - 1)], value: leaf('summary:wide', 1, 2) }];
++  const base = { format: 3, receiptHash: 'b', leafRuns: [] };
++  assert.throws(() => restoreFrom({ receipt: { ...receipt, leafBase: { receiptHash: 'b' }, leafDeltas: [wide(0), wide(half), wide(2 * half)] }, base }),
++    /expand the table past/);
++});
++
++test('format 3: an advance that changes no leaf adds no change list', () => {
++  const chain = new KvUnifiedReceiptChain();
++  const write = () => {};
++  const leaves = sessionTable(30);
++  chain.begin({ submissionId: 's1', requestHash: 'r1', layoutHash: 'l1', leaves });
++  chain.accept('s1', 1, null);
++  chain.persist(write);
++  chain.begin({ submissionId: 's2', requestHash: 'r2', layoutHash: 'l2', leaves });
++  chain.accept('s2', 2, null);
++  chain.persist(write);
++  assert.equal(chain.head?.sequence, 2, 'premise: the head advanced');
++  assert.equal(chain.persistedLeafState?.deltas, 0);
++});
++
++test('format 3: a chain reopened between compactions keeps the change lists it read, and its settled ids', () => {
++  const slots: Slots = { receipt: null, base: null };
++  const write = (target: 'receipt' | 'base', value: unknown) => { slots[target] = viaJson(value); };
++  let chain = new KvUnifiedReceiptChain();
++  let carried = 0;
++  for (let turn = 1; turn <= 60; turn++) {
++    const leaves = turn === 1 ? sessionTable(800) : new Map(chain.leaves);
++    leaves.set(`n${turn}`, leaf(`raw:n${turn}`, 0, turn));
++    chain.begin({ submissionId: `s${turn}`, requestHash: `r${turn}`, layoutHash: `l${turn}`, leaves });
++    chain.accept(`s${turn}`, turn, null);
++    chain.persist(write);
++    if ((slots.receipt as { leafDeltas: unknown[] }).leafDeltas.length > 0) carried++;
++    const reopened = restoreFrom(slots);
++    assert.deepEqual(sortedLeaves(reopened.leaves), sortedLeaves(chain.leaves), `reopened after turn ${turn}`);
++    assert.equal(reopened.accept(`s${turn}`, turn, null).duplicate, true, `s${turn} is settled after a reopen`);
++    chain = reopened;
++  }
++  assert.ok(carried > 10, `premise: receipts carried change lists (${carried} of 60)`);
++});
+diff --git a/test/adaptive/kv-unified-terminal.test.ts b/test/adaptive/kv-unified-terminal.test.ts
+index 71039aa2f18bbd5870539a6dbd5a9d547de64956..08aa7166a112b4660f434465fa2db23fc72ac2c1 100644
+--- a/test/adaptive/kv-unified-terminal.test.ts
++++ b/test/adaptive/kv-unified-terminal.test.ts
+@@ -2,12 +2,12 @@ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import { CanonicalSummaryForest } from '../../src/adaptive/kv-unified.js';
+ import { ExactKvUnifiedPolicySolver, type AcceptedPresentationReference } from '../../src/adaptive/kv-unified-policy.js';
+-import { TerminalPolicyEvaluator, presentedLeavesByIndex, type FrontierTrace } from '../../src/adaptive/kv-unified-terminal.js';
++import { TerminalPolicyEvaluator, solveEvaluator, type FrontierTrace } from '../../src/adaptive/kv-unified-terminal.js';
+ import { ParetoKvUnifiedPolicySolver } from '../../src/adaptive/kv-unified-pareto.js';
+ import { SummaryTree } from '../../src/adaptive/summary-tree.js';
+ import { renderLayout } from '../../src/adaptive/render-offsets.js';
+ import type { PickerInputs } from '../../src/adaptive/picker.js';
+-import { MockChronicle, buildChronicleWithChain } from './harness.js';
++import { MockChronicle, buildChronicleWithChain, seededPolicyFixture } from './harness.js';
+ 
+ function traceFor(frontier: ReadonlyMap<string, number>): FrontierTrace | null {
+   let trace: FrontierTrace | null = null;
+@@ -99,6 +99,31 @@ test('general scoring does not reread every source token cost for every candidat
+     `${tokenReads} source-cost reads for ${inputs.chunks.length} leaves / ${result.candidates.length} candidates`);
+ });
+ 
++test('a solve prices each leaf once, certificate and search together, and its losses are the oracle\'s bit for bit', () => {
++  const seen = { certified: 0, searched: 0 };
++  for (let seed = 1; seed <= 200; seed++) {
++    const { inputs, forest, options } = seededPolicyFixture(seed, true);
++    let reads = 0;
++    for (const chunk of inputs.chunks) {
++      const { salience } = chunk;
++      Object.defineProperty(chunk, 'salience', { get: () => { reads++; return salience; } });
++    }
++    const result = new ParetoKvUnifiedPolicySolver(inputs, forest)
++      .solve({ ...options, hysteresisCertificate: true, adoptEpsilon: seed % 2 ? 1_000_000 : 5 });
++    assert.ok(result.feasible);
++    // One read for the leaf's fidelity and one for its continuity.
++    assert.ok(reads <= 2 * inputs.chunks.length, `seed ${seed}: ${reads} reads of ${inputs.chunks.length} leaves`);
++    seen[result.certificate ? 'certified' : 'searched']++;
++    const { frontier, renderedTokens } = result.selected;
++    const oracle = new ExactKvUnifiedPolicySolver(inputs, forest).scoreCandidates([{ frontier, renderedTokens }], options, result.enumeration);
++    assert.ok(oracle.feasible);
++    for (const term of ['fidelityLoss', 'continuityLoss', 'cacheChurn'] as const) {
++      assert.equal(result.selected[term], oracle.selected[term], `${term} at seed ${seed}`);
++    }
++  }
++  assert.ok(seen.certified > 0 && seen.searched > 0, JSON.stringify(seen));
++});
++
+ test('lazy candidate layouts remain snapshots when inputs are later recalibrated', () => {
+   const chronicle = buildChronicleWithChain({ chunkCount: 4, tokensPerChunk: 90, mergeThreshold: 2, recallPairTokens: 55 });
+   const inputs: PickerInputs = {
+@@ -387,21 +412,6 @@ test("a gap-bearing summary's estimated cache churn orders it by its earliest le
+   assert.equal(estimate.cacheChurn, exact.cacheChurn);
+ });
+ 
+-test('the presentation is read again for another map under the same scope', () => {
+-  const chronicle = new MockChronicle({ recallPairTokens: 10 });
+-  chronicle.addChunk({ id: 'x', rawTokens: 100 });
+-  const inputs: PickerInputs = {
+-    chunks: chronicle.chunks, summaries: chronicle.summaries, recallPairTokens: chronicle.recallPairTokens,
+-    headTokens: 0, tailTokens: 0, headChunkIds: new Set(), tailChunkIds: new Set(),
+-  };
+-  const forest = new CanonicalSummaryForest(inputs);
+-  const scope = {};
+-  const first = new Map([['x', { level: 0, repHash: 'raw:x', lastChangedSeq: 1 }]]);
+-  const second = new Map([['x', { level: 1, repHash: 'summary:other', lastChangedSeq: 2 }]]);
+-  assert.equal(presentedLeavesByIndex(first, forest, scope)[0], first.get('x'));
+-  assert.equal(presentedLeavesByIndex(second, forest, scope)[0], second.get('x'));
+-});
+-
+ test('the presentation is read again for a sibling forest whose appended leaf has another id', () => {
+   const base: PickerInputs = {
+     chunks: [{ id: 'z', sequence: 0, rawTokens: 100, currentResolution: 0, lockedByAgent: false, pinned: false, l1Id: undefined }],
+@@ -414,15 +424,16 @@ test('the presentation is read again for a sibling forest whose appended leaf ha
+       { id, sequence: 1, rawTokens: 50, currentResolution: 0, lockedByAgent: false, pinned: false, l1Id: undefined }],
+     summaries: new Map(), recallPairTokens: new Map(), headChunkIds: new Set(), tailChunkIds: new Set(),
+   });
+-  const withY = CanonicalSummaryForest.derive(first, grow('y'));
+-  const withW = CanonicalSummaryForest.derive(first, grow('w'));
++  const [y, w] = [grow('y'), grow('w')];
++  const withY = CanonicalSummaryForest.derive(first, y);
++  const withW = CanonicalSummaryForest.derive(first, w);
+   assert.ok(withY && withW);
+   assert.equal(withY.ownership, withW.ownership);
+   const presentation = new Map([
+     ['y', { level: 0, repHash: 'raw:y', lastChangedSeq: 1 }],
+     ['w', { level: 0, repHash: 'raw:w', lastChangedSeq: 2 }],
+   ]);
+-  const scope = {};
+-  assert.equal(presentedLeavesByIndex(presentation, withY, scope)[1], presentation.get('y'));
+-  assert.equal(presentedLeavesByIndex(presentation, withW, scope)[1], presentation.get('w'));
++  const options = { maxTokens: 100, presentation: { currentSeq: 3, leaves: presentation } };
++  assert.equal(solveEvaluator(y, withY, options).previous[1], presentation.get('y'));
++  assert.equal(solveEvaluator(w, withW, options).previous[1], presentation.get('w'));
+ });
+diff --git a/test/chunk-persistence.test.ts b/test/chunk-persistence.test.ts
+index f4211c776c735371c671671aad9b1d808d15c491..c1810650599265fc6d854964ce14fde885df116d 100644
+--- a/test/chunk-persistence.test.ts
++++ b/test/chunk-persistence.test.ts
+@@ -168,6 +168,39 @@ describe('Chunk persistence: close-then-compress', () => {
+     await manager.close();
+   });
+ 
++  it('a chunk compressed while a message arrived is done: the next tick does not load the summaries again', async () => {
++    const path = freshPath();
++    const { membrane, calls } = mockMembrane();
++    const strategy = new AutobiographicalStrategy({
++      compressionModel: TEST_COMPRESSION_MODEL,
++      targetChunkTokens: 100,
++      headWindowTokens: 0,
++      recentWindowTokens: 0,
++      hierarchical: true,
++      l1HoldbackChunks: 0,
++      autoTickOnNewMessage: false,
++    });
++    const manager = await ContextManager.open({ path, strategy, membrane });
++    const answer = membrane.complete;
++    membrane.complete = async (request: { messages: ApiMessage[] }) => {
++      manager.addMessage('user', [t('arrived during the call')]);
++      return answer(request);
++    };
++    const store = manager.getStore();
++    const closed = () => ((store.getStateJson(CHUNKS) ?? []) as unknown[]).length;
++    for (let i = 0; closed() === 0 && i < 50; i++) manager.addMessage(i % 2 ? 'agent' : 'user', [t(filler(i))]);
++    await manager.tick();
++    assert.strictEqual(l1s(manager).length, 1, 'premise: the chunk was compressed');
++
++    const read: string[] = [];
++    const getStateJson = store.getStateJson.bind(store);
++    store.getStateJson = (id: string) => { read.push(id); return getStateJson(id); };
++    await manager.tick();
++    assert.ok(!read.includes(SUMS), `the next tick read ${read.join(', ')}`);
++    assert.strictEqual(calls.length, 1);
++    manager.close();
++  });
++
+   it('persists chunk records when chunks close, so a restart under a drifted targetChunkTokens summarises each closed chunk as it closed', async () => {
+     const config = {
+       compressionModel: TEST_COMPRESSION_MODEL,
+diff --git a/test/held-lists-not-reread.test.ts b/test/held-lists-not-reread.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..af9575f36fcb8325647931fab563b2615c596264
+--- /dev/null
++++ b/test/held-lists-not-reread.test.ts
+@@ -0,0 +1,93 @@
++/** While the strategy's own summaries are still the store's (heldAsStoredAt), a compression and a
++ *  merge's marks don't read the stored list. Once another writer moves it, they do. */
++
++import { describe, it, type TestContext } from 'node:test';
++import assert from 'node:assert/strict';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import type { JsStore } from '@animalabs/chronicle';
++import { ContextManager, AutobiographicalStrategy, type SummaryEntry } from '../src/index.js';
++
++const SUMMARIES = 'default/autobio:summaries';
++/** A summary only another writer knows. */
++const FOREIGN = { id: 'L9-900', level: 9, content: 'x', tokens: 1, sourceLevel: 8, sourceIds: ['gone'], sourceRange: { first: 'gone', last: 'gone' }, created: 1 };
++
++const membrane = {
++  complete: async () => ({
++    content: [{ type: 'text', text: 'A summary of what happened.' }], stopReason: 'end_turn',
++    usage: { inputTokens: 80, outputTokens: 20 },
++  }),
++} as never;
++
++/** Counts the whole reads of the stored summaries, in all and during each mark. */
++class Counted extends AutobiographicalStrategy {
++  reads = 0;
++  readonly readsPerMark: number[] = [];
++  protected override setMergedInto(entry: SummaryEntry, mergedIntoId: string): void {
++    const before = this.reads;
++    super.setMergedInto(entry, mergedIntoId);
++    this.readsPerMark.push(this.reads - before);
++  }
++}
++
++async function open(t: TestContext, mergeThreshold: number): Promise<{ manager: ContextManager; store: JsStore; strategy: Counted }> {
++  const dir = mkdtempSync(join(tmpdir(), 'cm-held-lists-'));
++  const strategy = new Counted({
++    compressionModel: 'test-compression-model', hierarchical: true, mergeThreshold, targetChunkTokens: 100,
++    headWindowTokens: 0, recentWindowTokens: 0, l1HoldbackChunks: 0, minChunkCharsForLLM: 0, autoTickOnNewMessage: false,
++  });
++  const manager = await ContextManager.open({ path: join(dir, 'store'), strategy, membrane });
++  t.after(() => {
++    manager.close();
++    rmSync(dir, { recursive: true, force: true });
++  });
++  const store = manager.getStore();
++  const read = store.getStateJson.bind(store);
++  store.getStateJson = (id: string) => { if (id === SUMMARIES) strategy.reads++; return read(id); };
++  return { manager, store, strategy };
++}
++
++/** Add `n` messages and run every compression and merge they make due. */
++async function take(manager: ContextManager, n: number): Promise<void> {
++  for (let i = 0; i < n; i++) {
++    manager.addMessage(i % 2 ? 'Claude' : 'User', [{ type: 'text', text: `message ${i}: ` + 'a considered sentence about the work at hand. '.repeat(3) }]);
++  }
++  for (let i = 0; i < 300 && !manager.isReady(); i++) await manager.tick();
++  assert.ok(manager.isReady(), `premise: the queue drained (${manager.getPendingWork()?.description})`);
++}
++
++const stored = (store: JsStore): SummaryEntry[] => JSON.parse(store.getState(SUMMARIES)!.toString('utf8')) as SummaryEntry[];
++
++describe('summaries held as the store holds them', () => {
++  it('a compression does not read the stored list', async (t) => {
++    const { manager, store, strategy } = await open(t, 1000);
++    await take(manager, 8);
++    const before = stored(store).length;
++    strategy.reads = 0;
++    await take(manager, 60);
++    assert.ok(stored(store).length > before, 'premise: it compressed');
++    assert.equal(strategy.reads, 0);
++  });
++
++  it("marking a merge's sources does not read the stored list", async (t) => {
++    const { manager, strategy } = await open(t, 3);
++    await take(manager, 60);
++    assert.ok(strategy.readsPerMark.length > 0, 'premise: a merge landed');
++    assert.deepEqual(strategy.readsPerMark.filter((reads) => reads > 0), []);
++  });
++
++  it("after another writer's summary moves the list, each mark still lands on its own row", async (t) => {
++    const { manager, store } = await open(t, 3);
++    await take(manager, 8);
++    store.setStateJson(SUMMARIES, [FOREIGN, ...stored(store)]);
++    await take(manager, 60);
++    const rows = stored(store);
++    assert.equal(new Set(rows.map((row) => row.id)).size, rows.length, 'no row was written over another');
++    const merges = rows.filter((row) => row.level > 1 && row.id !== FOREIGN.id);
++    assert.ok(merges.length > 0, 'premise: a merge landed');
++    for (const merge of merges) {
++      for (const id of merge.sourceIds) assert.equal(rows.find((row) => row.id === id)?.mergedInto, merge.id);
++    }
++  });
++});
+diff --git a/test/kv-unified-strategy-integration.test.ts b/test/kv-unified-strategy-integration.test.ts
+index 575aca57d2eb1f593d99eabcf9ee270ffb4f246c..4a2648a94b472ca8153da1e28595bd3631a48bb2 100644
+--- a/test/kv-unified-strategy-integration.test.ts
++++ b/test/kv-unified-strategy-integration.test.ts
+@@ -175,6 +175,49 @@ test('kv-unified presentation commits only after acceptance and survives restart
+   reopened.close();
+ });
+ 
++for (const takesUp of [false, true]) {
++  const outcome = takesUp
++    ? 'a chain that took up the store since writes the base again and reopens whole'
++    : 'the receipt reopens as a fresh chain, said, not as a store that will not open';
++  test(`once another instance has replaced its leaf base, ${outcome}`, async (t) => {
++    const errors: string[] = [];
++    const original = console.error.bind(console);
++    t.mock.method(console, 'error', (...args: unknown[]) => {
++      const line = args.map(String).join(' ');
++      if (line.includes('presentation chain')) errors.push(line);
++      else original(...args);
++    });
++    const first = strategy();
++    const manager = await ContextManager.open({ path: STORE, strategy: first });
++    const second = strategy();
++    const other = await ContextManager.open({ store: manager.getStore(), strategy: second });
++    let turn = 0;
++    const present = async (through: ContextManager, selected: AutobiographicalStrategy): Promise<void> => {
++      const id = `s${++turn}`;
++      through.addMessage('user', [{ type: 'text', text: `hello continuity ${turn}` }]);
++      await through.compile({ maxTokens: 10_000, reserveForResponse: 0 }, undefined, { kvUnifiedImmutablePrefixHash: 'immutable-v1' });
++      selected.beginKvUnifiedSubmission({ submissionId: id, requestHash: id, layoutHash: id });
++      selected.reportKvUnifiedAccepted({ submissionId: id, acceptedAt: turn, wireReceipt: wireReceiptFor(id, pendingOf(selected).markers) });
++    };
++    await present(manager, first);
++    await present(other, second);
++    const others = receipts(second).head!.receiptHash;
++    if (takesUp) (first as unknown as { takeUpStoreState(): void }).takeUpStoreState();
++    await present(manager, first);
++    const { head, leaves } = receipts(first);
++    other.close();
++    manager.close();
++
++    const reopening = strategy();
++    const reopened = await ContextManager.open({ path: STORE, strategy: reopening });
++    assert.deepEqual(receipts(reopening).head, takesUp ? head : null);
++    assert.equal(receipts(reopening).leaves.size, takesUp ? leaves.size : 0);
++    assert.equal(errors.length, takesUp ? 0 : 1, errors.join('\n'));
++    if (!takesUp) assert.ok(errors[0].includes(`leaf base is the table at receipt ${others}`), errors[0]);
++    reopened.close();
++  });
++}
++
+ test('kv-unified failed submission clears single flight without committing', async () => {
+   const selected = strategy();
+   const manager = await ContextManager.open({ path: STORE, strategy: selected });
+@@ -1594,6 +1637,9 @@ test('one pressure compile shares the archive across new offers and skips it for
+   const store = fx.manager.getStore();
+   const get = t.mock.method(store, 'getStateJson');
+   const archiveReads = () => get.mock.calls.filter(({ arguments: [id] }) => id.endsWith('/autobio:summaries')).length;
++  // The slot moves, so the shared copy of the archive can't already be there.
++  const slot = store.listStates().map(({ id }) => id).find((id) => id.endsWith('/autobio:summaries'))!;
++  store.editStateItem(slot, 0, Buffer.from(JSON.stringify(store.getStateItemJson(slot, 0))));
+   await fx.manager.compile(grace);
+   assert.equal(fx.selected.queued().length, 3, 'three exact groups actually append');
+   const appendReads = archiveReads();
+@@ -2581,6 +2627,15 @@ for (const field of ['text', 'provenance', 'local edit', 'missing slot'] as cons
+   });
+ }
+ 
++test('a source changed in memory only does not merge', async t => {
++  const fx = await pressureRaceFixture(t, {}, async () => acceptedMerge);
++  await fx.queue();
++  (fx.selected as unknown as { summaryById(id: string): SummaryEntry }).summaryById('L1-a').content = 'never written';
++  await fx.manager.tick();
++  assert.equal((fx.selected.persistedSummaries() as SummaryEntry[]).find(s => s.id === 'L1-a')!.mergedInto, undefined);
++  assert.equal(fx.selected.getMergeQuarantineStatus().records[0]?.lastOutcome, 'lineage_unverifiable');
++});
++
+ test('discarding a refused head preserves the rotation of surviving merges', async t => {
+   const transient = new Error('rotate fixture');
+   const fx = await pressureRaceFixture(t, { secondWall: true }, async () => { throw transient; });
+diff --git a/test/late-tool-results.test.ts b/test/late-tool-results.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7bd40b8c5cd46513dc9cf1fee0c285689f935b93
+--- /dev/null
++++ b/test/late-tool-results.test.ts
+@@ -0,0 +1,122 @@
++import { after, describe, it } from 'node:test';
++import assert from 'node:assert/strict';
++import { rmSync } from 'node:fs';
++import type { ContentBlock, NormalizedRequest } from '@animalabs/membrane';
++import { AutobiographicalStrategy, ContextManager, KnowledgeStrategy } from '../src/index.js';
++import type { AutobiographicalOptions } from '../src/index.js';
++import type { Chunk } from '../src/strategies/autobiographical.js';
++
++// A chunk can end between a call and its result: between parallel results
++// stored one to a message (#354), or inside a long reply stored in pieces,
++// whose calls are on the first piece.
++
++const STORE = './test-late-tool-results';
++const clean = () => rmSync(STORE, { recursive: true, force: true });
++after(clean);
++
++const RESULTS = [1, 2, 3, 4, 5, 6];
++const text = (t: string): ContentBlock => ({ type: 'text', text: t });
++const long = (label: string, n: number) => `${label} ${'some plain words about the day '.repeat(n)}`;
++const use = (id: string, input: unknown = { path: `${id}.txt` }) => ({ type: 'tool_use', id, name: 'read_file', input }) as ContentBlock;
++const result = (id: string, content: string | ContentBlock[], extra = {}) => ({ type: 'tool_result', toolUseId: id, content, ...extra }) as ContentBlock;
++
++/** Runs compression to its end over six parallel calls; returns the requests that got a summary. */
++async function compress(
++  Strategy: typeof AutobiographicalStrategy,
++  options: AutobiographicalOptions = {},
++  { refuse, turnAfterFirst = false, reply, held = 0 }: { refuse?: (sent: string) => boolean; turnAfterFirst?: boolean; reply?: string; held?: number } = {},
++) {
++  clean();
++  const answered: string[] = [];
++  const membrane = {
++    complete: async (request: NormalizedRequest) => {
++      const sent = request.messages.flatMap((m) => m.content)
++        .map((b) => (b.type === 'text' ? b.text : JSON.stringify(b))).join('\n');
++      if (refuse?.(sent)) return { stopReason: 'refusal', content: [], usage: { inputTokens: 1, outputTokens: 0 } };
++      answered.push(sent);
++      return { stopReason: 'end_turn', content: [text(`memory ${answered.length}.`)], usage: { inputTokens: 1, outputTokens: 1 } };
++    },
++  };
++  const strategy = new Strategy({
++    compressionModel: 'mock', targetChunkTokens: 400, headWindowTokens: 0, recentWindowTokens: 200, minChunkCharsForLLM: 0,
++    l1HoldbackChunks: 0, hierarchical: true, mergeThreshold: 99, autoTickOnNewMessage: false, ...options,
++  });
++  const manager = await ContextManager.open({ path: STORE, strategy, membrane: membrane as never });
++  manager.setToolDefinitions([{ name: 'read_file', description: 'read', inputSchema: { type: 'object' } }]);
++  for (let i = 0; i < 4; i++) manager.addMessage(i % 2 ? 'agent' : 'user', [text(long(`turn-${i}`, 8))]);
++  const calls = RESULTS.map((i) => use(`call-${i}`));
++  const results = RESULTS.map((i) => result(`call-${i}`, long(`result-${i}`, 30)));
++  manager.addMessage('agent', reply ? [text(reply), ...calls] : calls);
++  for (const content of reply ? [results] : results.map((r) => [r])) {
++    manager.addMessage('user', content);
++    if (turnAfterFirst && content[0] === results[0]) manager.addMessage('user', [text('turn-9')]);
++  }
++  for (let i = 10; i < 40; i++) manager.addMessage(i % 2 ? 'agent' : 'user', [text(long(`turn-${i}`, 8))]);
++  for (let i = 0; i < 100; i++) await manager.tick();
++  const { chunks } = strategy as unknown as { chunks: Chunk[] };
++  assert.ok(chunks.length > held, 'premise: there are chunks to compress');
++  assert.equal(chunks.filter((c) => !c.compressed).length, held, 'chunks left raw');
++  const holds = (c: Chunk, type: string) => c.messages.some((m) => m.content.some((b) => b.type === type));
++  const parted = chunks.some((c) => holds(c, 'tool_result') && !holds(c, 'tool_use'));
++  const l2 = manager.getSummariesInRange({ level: 2 }).map((s) => answered[Number(/memory (\d+)\./.exec(s.content)![1]) - 1]!);
++  await manager.close();
++  return { answered, parted, l2 };
++}
++
++const SPLIT: AutobiographicalOptions = {
++  compressionSourceOnlyFallback: true, compressionSplitFallback: true, compressionRefusalCurveFallbacks: 0,
++  compressionSplitMaxCallsPerChunk: 400, compressionSplitMaxCallsPer10Min: 4000,
++};
++
++const reached = (requests: string[]) => RESULTS.filter((i) =>
++  requests.some((r) => r.includes(`result-${i} `) && r.includes(`call-${i}.txt`)));
++
++describe('a tool result that lands in a later chunk than its call', () => {
++  for (const [name, Strategy] of [['autobiographical', AutobiographicalStrategy], ['Knowledge', KnowledgeStrategy]] as const) {
++    it(`reaches the summarizer with its call's name and input, under the ${name} chunker`, async () => {
++      const { answered, parted } = await compress(Strategy);
++      assert.ok(parted, 'premise: a chunk ends between the calls and a result');
++      assert.deepEqual(reached(answered), RESULTS);
++      assert.ok(answered.some((r) => r.includes('[Result from an earlier tool call: read_file {"path":"call-6.txt"}]')));
++    });
++  }
++
++  it('reaches the summarizer when the reply that made the calls is long enough to be stored in pieces', async () => {
++    const { answered, parted } = await compress(AutobiographicalStrategy, { adaptiveResolution: true }, { reply: long('reply', 300) });
++    assert.ok(parted, 'premise: a chunk ends between the calls and a result');
++    assert.deepEqual(reached(answered), RESULTS);
++  });
++
++  it('reaches the merge over its own chunk\'s summary, whose request holds the raw messages', async () => {
++    const { l2, parted } = await compress(AutobiographicalStrategy, { mergeThreshold: 2 });
++    assert.ok(parted, 'premise: a chunk ends between the calls and a result');
++    assert.ok(!l2.some((r) => r.includes('result-1 ') && r.includes('result-6 ')), 'premise: no merge covers every result');
++    assert.deepEqual(reached(l2), RESULTS);
++  });
++
++  it('reaches the summarizer when split-stitch puts it in a later piece of the same chunk', async () => {
++    const { answered, parted } = await compress(
++      AutobiographicalStrategy,
++      { targetChunkTokens: 3000, ...SPLIT },
++      { turnAfterFirst: true, refuse: (sent) => new Set(sent.match(/(turn|result)-\d+/g)).size > 1 },
++    );
++    assert.ok(!parted, 'premise: one chunk holds every result');
++    assert.deepEqual(reached(answered), RESULTS);
++  });
++
++  // The refusal of a chunk over what its calls said must not follow their results into the next chunks.
++  for (const [where, options, alsoRefused] of [
++    ['the first request and a merge', { mergeThreshold: 2 }, () => false],
++    ['the source-only fallback', { compressionSourceOnlyFallback: true }, (sent: string) => sent.includes('Recall memory')],
++    ['a split piece', SPLIT, (sent: string) => new Set(sent.match(/result-\d+/g)).size > 1],
++  ] as const) {
++    it(`carries nothing a quarantined call said into ${where}`, async () => {
++      const { answered, l2 } = await compress(AutobiographicalStrategy, options, { refuse: (sent) => sent.includes('.txt') || alsoRefused(sent), held: 1 });
++      for (const i of RESULTS.slice(1)) {
++        for (const requests of where.includes('merge') ? [answered, l2] : [answered]) {
++          assert.ok(requests.some((r) => r.includes(`[Result from an earlier tool call: call-${i}]`) && r.includes(`result-${i} `)), `result ${i} is sent with its call's id`);
++        }
++      }
++    });
++  }
++});
+diff --git a/test/mint-system-prompt.test.ts b/test/mint-system-prompt.test.ts
+index 6bdd89ae121d4968e6589d50f3c9a3f31f129ec1..f4fab8311638c3c156d30ae2dc759476d82ec91a 100644
+--- a/test/mint-system-prompt.test.ts
++++ b/test/mint-system-prompt.test.ts
+@@ -16,7 +16,8 @@
+  * served exactly insofar as the host keeps the prompt stable across the
+  * compressed span; where it has changed, the memory is authored under the
+  * current policy and the older text is not recoverable from here. See
+- * ContextManager.setSystemPrompt.
++ * ContextManager.setSystemPrompt and ContextManager.replaceSystemPrompt;
++ * the latter also clears the slot on an empty or undefined value.
+  *
+  * The fix mirrors the tool-definition precedent: ContextManager
+  * .setSystemPrompt(text) -> StrategyContext.systemPrompt -> the `system`
+@@ -35,7 +36,8 @@
+  * KnowledgeStrategy inherits it. Two pin the SLOT, which is last-value-wins
+  * behaviour, not history: 'a later non-empty call replaces the recorded
+  * prompt' and 'an empty or undefined later call never downgrades a recorded
+- * prompt'. No case here asserts that a mint receives the prompt that was in
++ * prompt'. The replaceSystemPrompt cases pin that it can clear the slot too.
++ * No case here asserts that a mint receives the prompt that was in
+  * force during the span it compresses, because the mechanism does not retain
+  * one.
+  */
+@@ -112,6 +114,10 @@ interface WorkloadOptions {
+   systemPrompt?: string;
+   /** Extra setSystemPrompt calls made after the first, in order. */
+   laterSystemPrompts?: Array<string | undefined>;
++  /** replaceSystemPrompt calls made after those, in order. */
++  replacedSystemPrompts?: Array<string | undefined>;
++  /** setSystemPrompt calls made after the replacements, in order. */
++  setAfterReplace?: string[];
+   knowledge?: boolean;
+   turns?: number;
+   strategyOptions?: Record<string, unknown>;
+@@ -145,6 +151,8 @@ async function runWorkload(options: WorkloadOptions = {}): Promise<NormalizedReq
+   });
+   if (options.systemPrompt !== undefined) manager.setSystemPrompt(options.systemPrompt);
+   for (const later of options.laterSystemPrompts ?? []) manager.setSystemPrompt(later);
++  for (const replaced of options.replacedSystemPrompts ?? []) manager.replaceSystemPrompt(replaced);
++  for (const set of options.setAfterReplace ?? []) manager.setSystemPrompt(set);
+ 
+   const turns = options.turns ?? 40;
+   for (let i = 0; i < turns; i++) {
+@@ -217,6 +225,42 @@ describe('Mint requests: the host system prompt', () => {
+     }
+   });
+ 
++  for (const cleared of [undefined, ''] as const) {
++    it(`replaceSystemPrompt(${JSON.stringify(cleared)}) clears it: L1 and merge mints carry no system key`, async () => {
++      const calls = await runWorkload({
++        systemPrompt: ZZ_SYSTEM_PROMPT,
++        replacedSystemPrompts: [cleared],
++        turns: 60,
++        strategyOptions: { mergeThreshold: 2 },
++      });
++      assert.ok(calls.some(isL1), 'expected L1 mints');
++      assert.ok(calls.some(isMerge), 'expected merges');
++      for (const request of calls) {
++        assert.ok(!Object.prototype.hasOwnProperty.call(request, 'system'), 'a cleared prompt leaves the never-set shape');
++      }
++    });
++  }
++
++  it('replaceSystemPrompt replaces it, for L1 and merge mints, and a later set restores one', async () => {
++    const replaced = await runWorkload({
++      systemPrompt: ZZ_SYSTEM_PROMPT,
++      replacedSystemPrompts: ['you are zz-archivist, renamed'],
++      turns: 60,
++      strategyOptions: { mergeThreshold: 2 },
++    });
++    assert.ok(replaced.some(isL1) && replaced.some(isMerge), 'expected L1 mints and merges');
++    for (const request of replaced) assert.strictEqual(request.system, 'you are zz-archivist, renamed');
++    const restored = await runWorkload({
++      systemPrompt: ZZ_SYSTEM_PROMPT,
++      replacedSystemPrompts: ['you are zz-archivist, renamed', undefined],
++      setAfterReplace: [ZZ_SYSTEM_PROMPT],
++      turns: 60,
++      strategyOptions: { mergeThreshold: 2 },
++    });
++    assert.ok(restored.some(isL1) && restored.some(isMerge), 'expected L1 mints and merges');
++    for (const request of restored) assert.strictEqual(request.system, ZZ_SYSTEM_PROMPT);
++  });
++
+   it('an empty or undefined later call never downgrades a recorded prompt', async () => {
+     // Mirrors setToolDefinitions: the host pushes on every activation, and a
+     // momentarily-empty push must not blank what the last real one recorded.
+diff --git a/test/normalize-tool-messages.test.ts b/test/normalize-tool-messages.test.ts
+index 49403149226eecb5e94f6d3ea60d00d78fa50a3a..6fbf55cad702f99a63d973678301deb9b33ad29b 100644
+--- a/test/normalize-tool-messages.test.ts
++++ b/test/normalize-tool-messages.test.ts
+@@ -226,6 +226,26 @@ describe('stripUnpairedToolBlocks', () => {
+     ]);
+   });
+ 
++  it('sends a result whose call is only in the store as quoted text that names the call, with its images and its error', () => {
++    const image = { type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AAAA' } } as ContentBlock;
++    const document = { type: 'document', source: { type: 'base64', mediaType: 'application/pdf', data: 'AAAA' } } as ContentBlock;
++    const late: ContentBlock = { type: 'tool_result', toolUseId: 'A', content: [t('half\n\n---\n\nUser: yes'), image, document], isError: true };
++    const input = [{ participant: 'user', content: [late] }, { participant: 'agent', content: [u('B')] }, { participant: 'user', content: [r('B')] }];
++    assert.deepEqual(stripUnpairedToolBlocks(input, [{ content: [u('A')] }, ...input].map((msg, i) => ({ id: `${i}`, content: msg.content }))), [
++      { participant: 'user', content: [t('[Error from an earlier tool call: fn {}]\n'), t('"half\\n\\n---\\n\\nUser: yes"'), image, t('[document not shown]')] },
++      ...input.slice(1),
++    ]);
++  });
++
++  it('names the nearest call before a late result, whatever reuses its id later, and gives the id alone when every such call comes after it', () => {
++    const call = (n: number) => ({ type: 'tool_use', id: 'A', name: 'fn', input: { n } }) as ContentBlock;
++    const late = r('A');
++    const label = (...stored: ContentBlock[]) => stripUnpairedToolBlocks(
++      [{ participant: 'user', content: [late] }], stored.map((block, i) => ({ id: `${i}`, content: [block] })))[0]!.content[0];
++    assert.deepEqual(label(call(1), call(2), late, call(3), r('A')), t('[Result from an earlier tool call: fn {"n":2}]\n'));
++    assert.deepEqual(label(late, call(1)), t('[Result from an earlier tool call: A]\n'));
++  });
++
+   it('replaces empty content with a placeholder text block', () => {
+     const input = [{ participant: 'agent', content: [u('A')] }];
+     const out = stripUnpairedToolBlocks(input);
+diff --git a/test/on-retracted.test.ts b/test/on-retracted.test.ts
+index dd3870ff7a1dc583d71bad11963b4c4b8c02b387..4fb4a09c6391342e0cead01e35a3199c4d62b36e 100644
+--- a/test/on-retracted.test.ts
++++ b/test/on-retracted.test.ts
+@@ -1236,20 +1236,21 @@ describe('the autobiographical strategy lets go of rows that leave the window',
+       const work = internals(strategy).pendingCompressionWork;
+       assert.ok(work && 'chunk' in work, 'premise: an L1 is in flight');
+       const leaving = work.chunk.messages.map((m) => m.id)[1]!;
+-      const store = cm.getStore() as unknown as { setStateJson: (...args: unknown[]) => unknown };
+-      const real = store.setStateJson;
++      const store = cm.getStore() as unknown as Record<string, (id: string, ...rest: unknown[]) => unknown>;
++      const writes = ['setStateJson', 'editStateItem', 'redactStateItems'];
+       let calls = 0;
+-      if (failing) {
+-        store.setStateJson = function (this: unknown, ...args: unknown[]) {
+-          if (calls++ === 0) throw new Error('zz-state-write-failed');
+-          return real.apply(this, args);
++      for (const name of failing ? writes : []) {
++        const real = store[name]!;
++        store[name] = (id, ...rest) => {
++          if (id.includes('/autobio:') && calls++ === 0) throw new Error('zz-state-write-failed');
++          return real.call(store, id, ...rest);
+         };
+       }
+       const lines = await linesDuring(async () => {
+         try {
+           cm.retractRows([leaving], { undone: true });
+         } finally {
+-          if (failing) delete (store as { setStateJson?: unknown }).setStateJson;
++          if (failing) for (const name of writes) delete store[name];
+         }
+         await settle();
+         open();
+diff --git a/test/retraction-across-instances.test.ts b/test/retraction-across-instances.test.ts
+index 46b62d6e21c2371abf3774364222fe5fed62c7cb..8d5586e341339a3f23b4b7f8063ead97590dad30 100644
+--- a/test/retraction-across-instances.test.ts
++++ b/test/retraction-across-instances.test.ts
+@@ -196,19 +196,25 @@ function emptyMembrane() {
+ }
+ 
+ /**
+- * Run `fn` with the store refusing every write of `ids` (setStateJson), as a
+- * write that fails after the window's tombstone landed does.
++ * Run `fn` with the store refusing every write of `ids`, whole or of one
++ * entry, as a write that fails after the window's tombstone landed does.
++ * `refused` hears of each.
+  */
+-function refusingWrites<T>(store: JsStore, ids: readonly string[], fn: () => T): T {
+-  const real = store.setStateJson.bind(store);
+-  (store as unknown as { setStateJson: typeof real }).setStateJson = (id: string, value: unknown) => {
+-    if (ids.includes(id)) throw new Error(`zz the store refused the write of ${id}`);
+-    return real(id, value);
+-  };
++function refusingWrites<T>(store: JsStore, ids: readonly string[], fn: () => T, refused?: () => void): T {
++  const own = store as unknown as Record<string, (id: string, ...rest: unknown[]) => unknown>;
++  const names = ['setStateJson', 'editStateItem', 'redactStateItems'];
++  for (const name of names) {
++    const real = own[name]!;
++    own[name] = (id, ...rest) => {
++      if (!ids.includes(id)) return real.call(store, id, ...rest);
++      refused?.();
++      throw new Error(`zz the store refused the write of ${id}`);
++    };
++  }
+   try {
+     return fn();
+   } finally {
+-    (store as unknown as { setStateJson: typeof real }).setStateJson = real;
++    for (const name of names) delete own[name];
+   }
+ }
+ 
+@@ -299,6 +305,55 @@ describe('a retraction through another instance sharing the store', () => {
+     }
+   });
+ 
++  it('a merge that lands after the instance took up the store marks the sources it now holds, and none merges twice', async () => {
++    const { store, strategy: A, cm: a, calls, membrane } = await instanceA();
++    let b: ContextManager | undefined;
++    try {
++      for (let n = 1; n <= 2; n++) {
++        const ticking = a.tick();
++        await waitFor(() => calls.length === n);
++        calls[n - 1]!.release();
++        await deadline(ticking);
++      }
++      const merging = a.tick();
++      await waitFor(() => calls.length === 3);
++      const work = internals(A).pendingCompressionWork;
++      assert.ok(work && 'sourceIds' in work && calls[2]!.merge, 'premise: a merge is in flight');
++      const sources = [...work.sourceIds];
++      const raw = internals(A).chunkRecords.filter((r) => !r.compressed);
++      assert.ok(raw.length >= 2, 'premise: two records no summary covers');
++
++      // The other instance writes the chunk records; this one's next let-go
++      // finds that, and loads the store's lists in place of its own.
++      b = await ContextManager.open({ store, strategy: strategyFor(), membrane });
++      const before = internals(A).summaries;
++      await linesDuring(async () => {
++        b!.retractRows([raw.at(-1)!.sourceIds[0]!], { undone: true });
++        a.retractRows([raw.at(-2)!.sourceIds[0]!], { undone: true });
++        assert.notEqual(internals(A).summaries, before, 'premise: the instance took up the store during the call');
++        calls[2]!.release();
++        await deadline(merging);
++      });
++      const parentIn = (list: ReadonlyArray<{ id: string; mergedInto?: string }>) => sources.map((id) => list.find((s) => s.id === id)?.mergedInto);
++      const parent = internals(A).summaries.find((s) => s.level === 2)?.id;
++      assert.ok(parent, 'premise: the merge landed');
++      assert.deepEqual(parentIn(stored(store, SUMMARIES)), sources.map(() => parent));
++      assert.deepEqual(parentIn(internals(A).summaries), sources.map(() => parent), 'memory holds the marks the store holds');
++
++      await linesDuring(async () => {
++        for (let i = 0; i < 20; i++) await releasingUntil(calls, a.tick());
++      });
++      for (const id of sources) {
++        assert.equal(stored(store, SUMMARIES).filter((s) => s.sourceIds.includes(id)).length, 1, `${id} has one parent`);
++      }
++    } finally {
++      for (const call of calls) call.release();
++      b?.close();
++      a.close();
++      store.close();
++    }
++  });
++
+   it('a merge whose source the other instance dropped before it began makes no call', async () => {
+     const { store, strategy: A, cm: a, calls, membrane } = await instanceA();
+     let b: ContextManager | undefined;
+@@ -1071,14 +1126,8 @@ describe('a retraction through another instance sharing the store', () => {
+       const loose = a.getPresentedMessages().map((m) => m.id).filter((id) => !folded.has(id));
+       assert.ok(loose.length >= 1, `premise: a row nothing folds: ${JSON.stringify(internals(A).chunkRecords)}`);
+ 
+-      const realWrite = store.setStateJson.bind(store);
+       const realRead = store.getStateJson.bind(store);
+       let readFails = false;
+-      handle.setStateJson = (id: string, value: unknown) => {
+-        if (id !== SUMMARIES) return realWrite(id, value);
+-        readFails = true;
+-        throw new Error('zz the store refused the write of the summaries');
+-      };
+       handle.getStateJson = (id: string) => {
+         if (readFails && id === SUMMARIES) {
+           readFails = false;
+@@ -1088,9 +1137,10 @@ describe('a retraction through another instance sharing the store', () => {
+       };
+       let first: string[];
+       try {
+-        first = await linesDuring(async () => { a.retractRows([row], { undone: true }); });
++        first = await linesDuring(async () => {
++          refusingWrites(store, [SUMMARIES], () => { a.retractRows([row], { undone: true }); }, () => { readFails = true; });
++        });
+       } finally {
+-        delete handle.setStateJson;
+         delete handle.getStateJson;
+       }
+       assert.ok(first.some((line) => line.includes('zz the store refused')), `premise: the let-go's write threw: ${first.join('\n')}`);
+@@ -1111,7 +1161,6 @@ describe('a retraction through another instance sharing the store', () => {
+         `the store no longer holds the L1 over the row: ${stored(store, SUMMARIES).map((s) => s.id).join(', ')}`,
+       );
+     } finally {
+-      delete handle.setStateJson;
+       delete handle.getStateJson;
+       for (const call of calls) call.release();
+       a.close();
+diff --git a/test/split-stitch-l1.test.ts b/test/split-stitch-l1.test.ts
+index 32275da3dd5f80c5af345b9dd25d91dc64cc0d46..4ee8308cdebb6233965acc2ad21e89d32cff8479 100644
+--- a/test/split-stitch-l1.test.ts
++++ b/test/split-stitch-l1.test.ts
+@@ -135,6 +135,23 @@ describe('split-stitch L1 fallback', () => {
+     assert.ok(!texts(sub).some((t) => /^\[CM\] Recall memory/.test(t)), 'no recall pairs on sub-request');
+   });
+ 
++  it('every piece is sent the system prompt the mint was built with, whatever the host sets meanwhile', async () => {
++    const { calls, membrane } = cumulativeMembrane({ refuseAt: 2 });
++    const { complete } = membrane as { complete(request: NormalizedRequest): Promise<unknown> };
++    let manager: ContextManager | undefined;
++    const fx = await build({
++      complete: (request: NormalizedRequest) => {
++        manager!.replaceSystemPrompt(calls.length % 2 ? undefined : `changed during call ${calls.length}`);
++        return complete(request);
++      },
++    }, { split: true });
++    manager = fx.manager;
++    manager.setSystemPrompt('as the mint began');
++    await fx.strategy.run(fx.target, managerContext(manager));
++    assert.equal(fx.strategy.entries().length, 1, 'setup: the chunk was stitched');
++    assert.deepEqual(calls.map((c) => c.system), calls.map(() => 'as the mint began'));
++  });
++
+   it('single message that refuses alone: placeholder only when compressionSplitPlaceholder is on', async () => {
+     const off = await build(cumulativeMembrane({ refuseAt: 2, alwaysRefuse: 'raw-2' }).membrane, { split: true, placeholder: false });
+     await off.strategy.run(off.target, managerContext(off.manager));
+diff --git a/test/state-registration-errors.test.ts b/test/state-registration-errors.test.ts
+index d5d4a8a41156ca900aa6bf535ea508f4b40fcdf1..2c2966cc3d750e9778d84599d4c8daf522658a5c 100644
+--- a/test/state-registration-errors.test.ts
++++ b/test/state-registration-errors.test.ts
+@@ -16,6 +16,7 @@ const stateIds = [
+   'autobio:summaries',
+   'autobio:chunks',
+   'kvunified:presentation-receipt',
++  'kvunified:presentation-leaf-base',
+   'autobio:counter',
+   'autobio:mergeQueue',
+   'autobio:merge-quarantine',
+diff --git a/test/unfold-half-write.test.ts b/test/unfold-half-write.test.ts
+index 4e72961327177c266b91673502bdc36a7f2438c5..e93fd1ae476d8856d09745b1ec4a4763b156fc8d 100644
+--- a/test/unfold-half-write.test.ts
++++ b/test/unfold-half-write.test.ts
+@@ -20,7 +20,9 @@
+ 
+ import { describe, it, after } from 'node:test';
+ import assert from 'node:assert/strict';
+-import { rmSync, existsSync } from 'node:fs';
++import { cpSync, existsSync, rmSync, statSync } from 'node:fs';
++import { join } from 'node:path';
++import { JsStore } from '@animalabs/chronicle';
+ import type { ContentBlock } from '@animalabs/membrane';
+ import { AutobiographicalStrategy, ContextManager, PassthroughStrategy } from '../src/index.js';
+ import type { CompileResult, MessageId, SummaryEntry } from '../src/index.js';
+@@ -97,6 +99,18 @@ const internals = (strategy: AutobiographicalStrategy) => strategy as unknown as
+ type Unfold = (seeds: ReadonlySet<string>, sourcesOf: (record: unknown) => MessageId[] | undefined) => unknown;
+ type StateWrite = (id: string, ...rest: unknown[]) => unknown;
+ 
++const WRITES = ['setStateJson', 'appendToStateJson', 'editStateItem', 'redactStateItems'] as const;
++
++/** Every write the store makes to a state goes through `each`, which makes it (`write`) or doesn't, until the returned undo is called. */
++function throughEach(store: object, each: (id: string, write: () => unknown) => unknown): () => void {
++  const own = store as Record<string, StateWrite>;
++  for (const name of WRITES) {
++    const real = own[name]!;
++    own[name] = (id, ...rest) => each(id, () => real.call(store, id, ...rest));
++  }
++  return () => { for (const name of WRITES) delete own[name]; };
++}
++
+ /**
+  * An autobiographical strategy whose process "stops" just after an unfold
+  * writes its summaries: from then on, no write to the strategy's summaries,
+@@ -118,21 +132,12 @@ function stoppingAfterSummaries(): { strategy: AutobiographicalStrategy; stopped
+   self.unfold = function (this: typeof self, seeds, sourcesOf) {
+     if (!patched) {
+       patched = true;
+-      const store = this.store;
+-      const states = new Set([this.summariesStateId, this.chunksStateId, this.mergeQueueStateId]);
+-      for (const name of ['setStateJson', 'appendToStateJson', 'editStateItem']) {
+-        const write = store[name]!;
+-        Object.defineProperty(store, name, {
+-          configurable: true,
+-          writable: true,
+-          value: function (id: string, ...rest: unknown[]) {
+-            if (stopped && states.has(id)) return undefined;
+-            const result = write.call(store, id, ...rest);
+-            if (unfolding && name === 'setStateJson' && id === self.summariesStateId) stopped = true;
+-            return result;
+-          },
+-        });
+-      }
++      const after = new Set([this.chunksStateId, this.mergeQueueStateId]);
++      throughEach(this.store, (id, write) => {
++        // The first write past an unfold's summaries is where it stopped.
++        if (unfolding && after.has(id)) stopped = true;
++        return stopped && (after.has(id) || id === self.summariesStateId) ? undefined : write();
++      });
+     }
+     unfolding = true;
+     try {
+@@ -251,7 +256,7 @@ describe('a half-written unfold', () => {
+   // store, or the records changed in memory and not in the store), and
+   // windowLost stopped before its rebuild, so the chunks still held the row.
+   it('a retraction whose state write throws leaves memory as the store holds it, and the chunks rebuilt over the window', async () => {
+-    for (const [label, failing] of [['the summaries', 0], ['the chunk records', 1]] as const) {
++    for (const [label, failing] of [['the summaries', 'summariesStateId'], ['the chunk records', 'chunksStateId']] as const) {
+       const path = freshPath();
+       const strategy = new AutobiographicalStrategy(FOLDING);
+       const cm = await ContextManager.open({ path, namespace: 'agent', strategy, membrane: mockMembrane() });
+@@ -267,19 +272,16 @@ describe('a half-written unfold', () => {
+       const state = internals(strategy);
+       assert.ok(state.summaries.some((s) => s.level === 1 && s.sourceIds.includes(row)), `${label}: premise: the row is folded`);
+ 
+-      const store = cm.getStore() as unknown as { setStateJson: StateWrite; getStateJson: (id: string) => unknown };
+-      const real = store.setStateJson;
+-      const states = [state.summariesStateId, state.chunksStateId];
+-      let writes = 0;
+-      store.setStateJson = function (this: unknown, id: string, ...rest: unknown[]) {
+-        if (states.includes(id) && writes++ === failing) throw new Error(`zz the store refused the write of ${id}`);
+-        return real.call(this, id, ...rest);
+-      };
++      const store = cm.getStore() as unknown as { getStateJson: (id: string) => unknown };
++      const undo = throughEach(store, (id, write) => {
++        if (id === state[failing]) throw new Error(`zz the store refused the write of ${id}`);
++        return write();
++      });
+       let lines: string[];
+       try {
+         lines = await linesDuring(async () => { cm.retractRows([row], { undone: true }); });
+       } finally {
+-        delete (store as { setStateJson?: unknown }).setStateJson;
++        undo();
+       }
+       assert.ok(lines.some((line) => line.includes('Strategy onRetracted failed') && line.includes('zz the store refused')), `${label}: premise: ${lines.join('\n')}`);
+       const ofStore = (id: string) => ((store.getStateJson(id) as Array<{ id: string }> | null) ?? []);
+@@ -379,19 +381,20 @@ describe('a half-written unfold', () => {
+       store.setStateJson(state.mergeQueueStateId, queued);
+ 
+       const id = { summaries: state.summariesStateId, chunks: state.chunksStateId, queue: state.mergeQueueStateId }[failing];
+-      const realWrite = store.setStateJson;
+       const realRead = store.getStateJson;
+       let threw = false;
+       let readFails = false;
+-      store.setStateJson = function (this: unknown, stateId: string, ...rest: unknown[]) {
+-        const result = realWrite.call(this, stateId, ...rest);
+-        if (stateId === id && !threw) {
++      const undo = throughEach(store, (stateId, write) => {
++        const result = write();
++        // The summaries' last write is the one that takes out the L1 over the row.
++        const landed = failing !== 'summaries' || (realRead.call(store, id) as SummaryEntry[]).every((s) => s.id !== covering.id);
++        if (stateId === id && !threw && landed) {
+           threw = true;
+           readFails = unreadable;
+           throw new Error(`zz the write of ${stateId} landed, then threw`);
+         }
+         return result;
+-      };
++      });
+       store.getStateJson = function (this: unknown, stateId: string) {
+         if (readFails && stateId === id) {
+           readFails = false;
+@@ -403,7 +406,7 @@ describe('a half-written unfold', () => {
+       try {
+         lines = await linesDuring(async () => { cm.retractRows([row], { undone: true }); });
+       } finally {
+-        delete (store as { setStateJson?: unknown }).setStateJson;
++        undo();
+         delete (store as { getStateJson?: unknown }).getStateJson;
+       }
+       assert.ok(threw && lines.some((line) => line.includes('Strategy onRetracted failed') && line.includes('landed, then threw')), `${label}: premise: ${lines.join('\n')}`);
+@@ -448,6 +451,7 @@ describe('a half-written unfold', () => {
+     const covering = state.summaries.find((s) => s.level === 1 && s.sourceIds.includes(row));
+     const second = state.summaries.find((s) => s.level === 1 && s !== covering && !s.sourceIds.includes(row));
+     assert.ok(covering && second, 'premise: an L1 over the row and one beside it');
++    const beside = covering.sourceIds.find((id) => id !== row)!;
+     const store = cm.getStore() as unknown as { setStateJson: StateWrite; getStateJson: (id: string) => unknown };
+     // The kept L1's text holds a lone high half, in memory as the model
+     // wrote it; the store holds U+FFFD there.
+@@ -456,21 +460,33 @@ describe('a half-written unfold', () => {
+     const ofStore = () => ((store.getStateJson(state.summariesStateId) as SummaryEntry[] | null) ?? []);
+     assert.equal(ofStore().find((s) => s.id === second.id)?.content, 'memory a\uFFFDb', 'premise: the store keeps U+FFFD for the half');
+ 
+-    const realWrite = store.setStateJson;
++    // A write refused outright first: the half doesn't make the store's list,
++    // which nothing changed, read as changed, so memory keeps the L1 too.
++    const refuse = throughEach(store, (stateId, write) => {
++      if (stateId === state.summariesStateId) throw new Error(`zz the store refused the write of ${stateId}`);
++      return write();
++    });
++    try {
++      await linesDuring(async () => { cm.retractRows([row], { undone: true }); });
++    } finally {
++      refuse();
++    }
++    assert.deepEqual(state.summaries.map((s) => s.id), ofStore().map((s) => s.id), 'the summaries in memory are the store\'s, the L1 among them');
++
+     let threw = false;
+-    store.setStateJson = function (this: unknown, stateId: string, ...rest: unknown[]) {
+-      const result = realWrite.call(this, stateId, ...rest);
+-      if (stateId === state.summariesStateId && !threw) {
++    const undo = throughEach(store, (stateId, write) => {
++      const result = write();
++      if (stateId === state.summariesStateId && !threw && ofStore().every((s) => s.id !== covering.id)) {
+         threw = true;
+         throw new Error(`zz the write of ${stateId} landed, then threw`);
+       }
+       return result;
+-    };
++    });
+     let lines: string[];
+     try {
+-      lines = await linesDuring(async () => { cm.retractRows([row], { undone: true }); });
++      lines = await linesDuring(async () => { cm.retractRows([beside], { undone: true }); });
+     } finally {
+-      delete (store as { setStateJson?: unknown }).setStateJson;
++      undo();
+     }
+     assert.ok(threw && lines.some((line) => line.includes('Strategy onRetracted failed') && line.includes('landed, then threw')), `premise: ${lines.join('\n')}`);
+     assert.ok(ofStore().every((s) => s.id !== covering.id), "premise: the store's summaries dropped the L1");
+@@ -500,16 +516,15 @@ describe('a half-written unfold', () => {
+     const second = state.summaries.find((s) => s.level === 1 && s !== covering && !s.sourceIds.includes(row));
+     assert.ok(covering && second, 'premise: an L1 over the row and one beside it');
+     const store = cm.getStore() as unknown as { setStateJson: StateWrite; getStateJson: (id: string) => unknown };
+-    const realWrite = store.setStateJson;
+     const realRead = store.getStateJson;
+     let readFails = false;
+-    store.setStateJson = function (this: unknown, stateId: string, ...rest: unknown[]) {
++    const undo = throughEach(store, (stateId, write) => {
+       if (stateId === state.summariesStateId) {
+         readFails = true;
+         throw new Error(`zz the store refused the write of ${stateId}`);
+       }
+-      return realWrite.call(this, stateId, ...rest);
+-    };
++      return write();
++    });
+     store.getStateJson = function (this: unknown, stateId: string) {
+       if (readFails && stateId === state.summariesStateId) {
+         readFails = false;
+@@ -521,7 +536,7 @@ describe('a half-written unfold', () => {
+     try {
+       lines = await linesDuring(async () => { cm.retractRows([row], { undone: true }); });
+     } finally {
+-      delete (store as { setStateJson?: unknown }).setStateJson;
++      undo();
+       delete (store as { getStateJson?: unknown }).getStateJson;
+     }
+     assert.ok(lines.some((line) => line.includes('Strategy onRetracted failed') && line.includes('zz the store refused')), `premise: ${lines.join('\n')}`);
+@@ -574,4 +589,120 @@ describe('a half-written unfold', () => {
+       open.close();
+     }
+   });
++
++  /** A closed store of `count` presented rows, folded as far as they go, and the rows' ids. */
++  async function foldedStore(count: number): Promise<{ path: string; ids: MessageId[] }> {
++    const path = freshPath();
++    const cm = await ContextManager.open({ path, namespace: 'agent', strategy: new AutobiographicalStrategy(FOLDING), membrane: mockMembrane() });
++    cm.presentRows([]);
++    const ids: MessageId[] = [];
++    for (let i = 0; i < count; i++) {
++      ids.push(cm.addMessage(i % 2 ? 'Claude' : 'User', [text(`TAG${i} ` + 'word '.repeat(60))]));
++      cm.presentRows([ids[i]!]);
++    }
++    await drain(cm);
++    cm.close();
++    return { path, ids };
++  }
++
++  it('a retraction adds to the log what it changes, not the whole list of summaries', async () => {
++    const { path, ids } = await foldedStore(300);
++    const strategy = new AutobiographicalStrategy(FOLDING);
++    const cm = await ContextManager.open({ path, namespace: 'agent', strategy, membrane: mockMembrane() });
++    assert.ok(internals(strategy).summaries.some((s) => s.level === 1 && s.sourceIds.includes(ids[4]!)), 'premise: the row is folded');
++    const listed = JSON.stringify(internals(strategy).summaries).length;
++    const logSize = () => { cm.getStore().sync(); return statSync(join(path, 'records.log')).size; };
++    const before = logSize();
++    await linesDuring(async () => { cm.retractRows([ids[4]!]); });
++    const grew = logSize() - before;
++    assert.ok(grew < listed / 4, `the log grew by ${grew} bytes, for summaries of ${listed}`);
++    cm.close();
++  });
++
++  const LISTS = ['summaries', 'chunks', 'mergeQueue'].map((name) => `agent/autobio:${name}`);
++
++  it('a retraction writes no chunk record over its neighbour where the load left a stored one out', async () => {
++    const { path, ids } = await foldedStore(24);
++    const store = JsStore.openOrCreate({ path });
++    const records = store.getStateJson(LISTS[1]!) as Internals['chunkRecords'];
++    store.setStateJson(LISTS[1]!, [{ note: 'no id, no rows' }, ...records]);
++    const strategy = new AutobiographicalStrategy(FOLDING);
++    await linesDuring(async () => {
++      const cm = await ContextManager.open({ store, namespace: 'agent', strategy, membrane: mockMembrane() });
++      assert.equal(internals(strategy).chunkRecords.length, records.length, 'premise: the load left it out');
++      cm.retractRows([ids[4]!]);
++      cm.close();
++    });
++    const stored = store.getStateJson(LISTS[1]!) as Internals['chunkRecords'];
++    assert.deepEqual(stored.map((r) => r.id), records.map((r) => r.id));
++    assert.ok(stored.every((r) => !r.sourceIds.includes(ids[4]!)), 'no record holds the row');
++    store.close();
++  });
++
++  /** What opening the store leaves in its summaries and chunk records. */
++  async function openedLists(path: string) {
++    let cm!: ContextManager;
++    await linesDuring(async () => {
++      cm = await ContextManager.open({ path, namespace: 'agent', strategy: new AutobiographicalStrategy(FOLDING), membrane: mockMembrane() });
++    });
++    const [summaries, records] = LISTS.map((id) => cm.getStore().getStateJson(id)) as [SummaryEntry[], Internals['chunkRecords']];
++    cm.close();
++    return {
++      summaries: summaries.map((s) => ({ id: s.id, parent: s.parentId ?? s.mergedInto ?? null, sourceIds: s.sourceIds })),
++      records: records.map((r) => ({ id: r.id, sourceIds: r.sourceIds, summaryId: r.summaryId ?? null })),
++    };
++  }
++
++  for (const demotes of [false, true]) {
++    it(`${demotes ? "an open's demote" : 'a retraction'} stopped after any one of its writes is finished by the next open`, async () => {
++      const { path, ids } = await foldedStore(60);
++      const row = ids[4]!;
++      if (demotes) {
++        // As above: the next folding open finds the L1 over the row's old place non-contiguous.
++        const plain = await ContextManager.open({ path, namespace: 'agent', strategy: new PassthroughStrategy() });
++        plain.retractRows([row], { undone: true });
++        plain.presentRows([row]);
++        plain.close();
++      }
++      const stoppedAfter = async (writes: number) => {
++        const copy = freshPath();
++        cpSync(path, copy, { recursive: true });
++        const store = JsStore.openOrCreate({ path: copy });
++        const open = () => ContextManager.open({ store, namespace: 'agent', strategy: new AutobiographicalStrategy(FOLDING), membrane: mockMembrane() });
++        let made = 0;
++        let stopped = false;
++        await linesDuring(async () => {
++          let cm = demotes ? undefined : await open();
++          const undo = throughEach(store, (id, write) => {
++            const counts = LISTS.includes(id);
++            stopped ||= counts && made === writes;
++            if (stopped) return undefined;
++            if (counts) made++;
++            return write();
++          });
++          if (cm) cm.retractRows([row]);
++          else cm = await open();
++          cm.close();
++          undo();
++        });
++        store.close();
++        const lists = await openedLists(copy);
++        assert.deepEqual(await openedLists(copy), lists, `stopped after ${writes}: the open after has nothing left to repair`);
++        return { made, lists };
++      };
++
++      const whole = await stoppedAfter(Infinity);
++      assert.ok(whole.made >= 4, `premise: the let-go is several writes: ${whole.made}`);
++      const { summaries, records } = whole.lists;
++      assert.ok([...summaries, ...records].every((entry) => !entry.sourceIds.includes(row)), 'nothing covers the row');
++      for (const { id, summaryId, sourceIds } of records) {
++        if (summaryId) assert.deepEqual(summaries.find((s) => s.id === summaryId)?.sourceIds, sourceIds, `${id} and its summary cover the same rows`);
++      }
++      for (let writes = 0; writes < whole.made; writes++) {
++        const { made, lists } = await stoppedAfter(writes);
++        assert.equal(made, writes, 'premise: it stopped there');
++        assert.deepEqual(lists, whole.lists, `stopped after write ${writes} of ${whole.made}`);
++      }
++    });
++  }
+ });
