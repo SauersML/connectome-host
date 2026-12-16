@@ -108,6 +108,8 @@ if (process.argv[2] === '--read') {
   counts.known = known.length;
   counts.results = [...places].filter(([mark, at]) => mark.startsWith('fork-result-') && at.has('main')).map(([mark]) => mark);
   const registry = join(path, 'recovery', 'dendrite-registry.json');
+  counts.registry = existsSync(registry);
+  counts.told = []; for (const m of main) for (const [, names] of JSON.stringify(m.content ?? m).matchAll(/the host restarted while (.*?) w(?:as|ere) still working for you/g)) counts.told.push(...[...names.matchAll(/zz-fork-(\d+)/g)].map((one) => one[1]));
   counts.mail = existsSync(registry) ? [...new Set(readFileSync(registry, 'utf8').match(/fork-result-\d+\./g) ?? [])] : [];
   const agents = ids.filter((id) => id === 'modules/subagent/state').map((id) => { try { return `${id}: ${Object.values(store.getStateJson(id)?.agents ?? {}).map((a) => `${a.name} ${a.status}`).join(', ')}`.slice(-9000); } catch { return id; } });
   counts.forks = agents;
@@ -191,7 +193,7 @@ const until = async (what, check, limit = 60_000) => { for (const end = Date.now
 let served = 0, answers = 0, tools = 0, tasks = 0, spoken = 0, folds = 0, forkFolds = 0, titles = 0, chats = 0, last = 0, open = 0, done = false, todo = { tools: 0, fork: false };
 let known = new Map(), forks = new Map(), odd = new Set(), hook = {}, slowTool = 0;
 const owner = new Map(), minted = [], trace = [];
-const given = new Set(); // fork results the model has handed over
+const handed = new Set(); // fork results the model has handed over
 let refused = new Map(); // forks the host didn't start, or that ended without a result, with the words the agent got
 const LIMIT = Number(option('limit', '300')) * 1000;
 /** What the model was asked last and what the host said: every text here is made up. */
@@ -215,7 +217,7 @@ const model = createServer((request, response) => {
         owner.set(`fork-note-${n}.`, `zz-fork-${task}`);
         const step = (forks.get(task) ?? 0) + 1; forks.set(task, step);
         content = textOf(`fork-note-${n}.`);
-        if (step <= 2) call = [tool('look_up'), look()]; else if (step === 3) { call = [tool('return'), { result: textOf(`fork-result-${task}.`) }]; given.add(`fork-result-${task}.`); }
+        if (step <= 2) call = [tool('look_up'), look()]; else if (step === 3) { call = [tool('return'), { result: textOf(`fork-result-${task}.`) }]; handed.add(`fork-result-${task}.`); }
         hook.fork?.(step);
       } else {
         chats++;
@@ -371,7 +373,7 @@ for (const build of order) {
     if (!row.forks && !row.refused) wrong('premise', 'no fork came');
     for (const [n, words] of refused) if (!/didn't start, so nothing ran/.test(words)) wrong('the work', `fork ${n} started and gave no result: ${words.slice(0, 400)}`); else if (!/exceed hard budget/.test(words)) wrong('the work', `fork ${n} was refused for another reason than its length: ${words.slice(0, 400)}`);
     if (!row.forks && option('must', '').split(',').includes(build)) wrong('the work', 'no fork started, and here one must');
-    for (const mark of given) if (forks.has(mark.match(/\d+/)[0])) learn(mark);
+    for (const mark of handed) if (forks.has(mark.match(/\d+/)[0])) learn(mark);
     row.counts = check(data, 'after the work', 'whole');
     // 3: summaries handed out, stored and shown to the model again.
     const given = minted.slice(mintedBefore), stored = new Set(row.counts?.stored ?? []);
@@ -401,20 +403,29 @@ for (const build of order) {
         else {
           await host.answers();
           // Odd rounds kill inside the thing itself, even ones right after its end, while the host stores the result.
-          const inside = cycle % 2 === 1, toolLog = () => existsSync(join(base, 'tool.log')) ? readFileSync(join(base, 'tool.log'), 'utf8').split('\n') : [], step = 2 + Math.floor(random() * 2);
-          let hit = false, call = 0, summary = '', no = refused.size, fork = moment === 'fork' ? tasks + 1 : 0;
+          const inside = cycle % 2 === 1, toolLog = () => existsSync(join(base, 'tool.log')) ? readFileSync(join(base, 'tool.log'), 'utf8').split('\n') : [], how = moment === 'fork' ? ['at work', 'just after', 'at its end'][(cycle - 1) % 3] : '';
+          let hit = false, killing = null, call = 0, summary = '', no = refused.size, fork = moment === 'fork' ? tasks + 1 : 0;
           if (moment === 'chat') hook = { chat: () => { hit = true; } };
           if (moment === 'tool') { slowTool = inside ? 5000 : 40; hook = { tool: (n) => { call ||= n; } }; }
           if (moment === 'compression') hook = { fold: (mark) => { if (hit) return; hit = true; summary = mark; if (inside) return new Promise(() => {}); } };
-          if (moment === 'fork') hook = { fork: (at) => { if (at >= step) hit = true; } };
+          // agent-framework writes the fork's end first (recovery/dendrite-ended.json), then the host "completed", then the result. The third kind of kill waits for that first write.
+          const ends = join(storeOf(data), 'recovery', 'dendrite-ended.json'), file = () => { try { return statSync(ends).ino; } catch { return 0; } };
+          if (moment === 'fork') hook = { fork: (at) => {
+            if (how === 'at work') { if (at >= 2) hit = true; return; }
+            if (at !== 3 || killing) return;
+            const now = () => { killing = host.kill(); hit = true; };
+            if (how === 'just after') { setTimeout(now, random() * 30); return; }
+            const was = file(), latest = Date.now() + LIMIT, look = () => { if (file() !== was) now(); else if (Date.now() < latest) setImmediate(look); };
+            setImmediate(look);
+          } };
           if (moment === 'compression') for (let i = 0; i < 60 && !hit; i++) { const at = chats; host.say({ tools: i % 3 }); await until('an answer or a compression', () => hit || (done && chats > at), 300_000); if (!hit) await sleep(40); }
           else { host.say({ tools: moment === 'tool' ? 2 : 0, fork: moment === 'fork' }); await until(where, () => moment === 'tool' ? hit = call > 0 && toolLog().includes(`${call} ${inside ? 'start' : 'end'}`) : hit || (moment === 'fork' && refused.size > no), LIMIT); }
           const turnedDown = !hit && refused.size > no;
           if (!hit && !turnedDown) wrong(where, 'the moment never came');
-          await sleep(random() * (inside && moment === 'tool' ? 400 : 120));
-          const killed = await host.kill();
+          if (!killing) await sleep(random() * (inside && moment === 'tool' ? 400 : 120));
+          const killed = await (killing ?? host.kill());
           if (moment === 'tool' && inside && toolLog().includes(`${call} end`)) wrong(where, 'the tool had ended before the kill');
-          landed = { round: cycle, moment, inside, ...(moment === 'fork' ? turnedDown ? { refused: true } : { step, fork, given: given.has(`fork-result-${fork}.`) } : {}), ...(summary ? { summary } : {}) };
+          landed = { round: cycle, moment, inside, ...(moment === 'fork' ? turnedDown ? { refused: true } : { how, fork, given: handed.has(`fork-result-${fork}.`), endWritten: file() !== 0 && new RegExp(`zz-fork-${fork}\\D`).test(readFileSync(ends, 'utf8')) } : {}), ...(summary ? { summary } : {}) };
           if (killed !== 'SIGKILL') wrong(where, `the host had ended by itself with ${killed}`);
         }
         hook = {}; slowTool = 0;
@@ -440,12 +451,17 @@ for (const build of order) {
         if (late.length) wrong(`after a ${where}, a start, a turn and a clean stop`, `${late.length} summaries given since that start are not stored, first ${late[0]}`);
         if (landed.fork) {
           landed.atLast = became(row.afterKills); landed.shown = known.has(`fork-result-${landed.fork}.`);
-          if (landed.atLast.status === 'completed' && landed.atLast.result !== 'in main') wrong(where, `fork ${landed.fork} counts as completed, but its result never reached the agent: right after the kill ${JSON.stringify(landed.rightAfter)}, after the restart and two turns ${JSON.stringify(landed.atLast)}`);
+          const told = row.afterKills?.told.includes(String(landed.fork)), { result } = landed.atLast;
+          landed.outcome = result === 'in main' ? 'result arrived' : result === 'held as mail' ? 'result held, not delivered' : `${landed.given ? 'result lost' : 'ended before its result'}, agent ${told ? 'told' : 'NOT told'}`;
+          if (!row.afterKills?.registry) wrong('premise', 'the registry of the agents is not where the test looks');
+          // At its end the kill is aimed at a gap known from the code: counted on its own, not as a problem of this build.
+          if (landed.how !== 'at its end' && /NOT told|not delivered/.test(landed.outcome)) wrong(where, `fork ${landed.fork}: ${landed.outcome}: ${JSON.stringify(landed)}`);
         }
         if (row.afterKills) delete row.afterKills.stored;
       } catch (e) { hook = {}; slowTool = 0; await host.kill(); wrong(where, `the host doesn't start or work: ${e.message.slice(0, 700)}`); explain(host.out); }
     }
     row.killsInForks = (row.landed ?? []).filter((one) => one.moment === 'fork' && !one.refused).length;
+    row.forkKills = {}; for (const one of row.landed ?? []) if (one.fork) { const k = `${one.how}: ${one.outcome ?? 'the host did not come back'}`; row.forkKills[k] = (row.forkKills[k] ?? 0) + 1; }
     row.titles = titles; if (build === 'C' && binaries.B && binaries.B === binaries.C) wrong('premise', 'C runs the same chronicle as B');
     if (cycles && moments.includes('fork') && row.forks && !row.killsInForks) wrong('premise', 'no kill landed in a fork');
     for (const one of odd) wrong('premise', one);
@@ -458,6 +474,6 @@ if (binaries.B && binaries.C && binaries.B === binaries.C) { console.log('C: run
 const table = [`| ${cols.map(([t]) => t).join(' | ')} |`, `|${cols.map(() => '---|').join('')}`, ...rows.map((r) => `| ${cols.map(([, k]) => r[k] ?? '-').join(' | ')} |`)].join('\n');
 console.log(table);
 for (const r of rows) { for (const p of r.problems) console.log(`${r.build}: ${p}`); for (const p of r.refusals ?? []) console.log(`${r.build} refused ${p}`); }
-if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, `${table}\n\n${rows.flatMap((r) => [...r.problems.map((p) => `- ${r.build}: ${p}`), ...(r.refusals ?? []).map((p) => `- ${r.build} refused ${p}`)]).join('\n')}\n\nSIGKILL keeps what the system already has: this says nothing about a power cut. A fork's own summaries are not checked.\n`);
+if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, `${table}\n\n${rows.map((r) => `- ${r.build}, forks killed: ${JSON.stringify(r.forkKills ?? {})}`).join('\n')}\n${rows.flatMap((r) => [...r.problems.map((p) => `- ${r.build}: ${p}`), ...(r.refusals ?? []).map((p) => `- ${r.build} refused ${p}`)]).join('\n')}\n\nSIGKILL keeps what the system already has: this says nothing about a power cut. A fork's own summaries are not checked.\n`);
 console.log('SIGKILL keeps what the system already has: this says nothing about a power cut.');
 process.exit(process.exitCode || rows.some((r) => r.problems.length) ? 1 : 0);
