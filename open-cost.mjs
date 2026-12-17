@@ -190,6 +190,15 @@ async function request(name) {
     print(`  chosen: ${show(r.selected)}\n  best of ${r.candidates.length}: ${best === r.selected ? 'the chosen one' : show(best)}`);
   }
   if (process.env.FACTS) facts(name, result, t, r);
+  if (process.env.FACTS && r?.feasible && r.selected.levels) {
+    const levels = r.selected.levels, parts = 10, view = [];
+    for (let p = 0; p < parts; p++) {
+      const seen = {};
+      for (let i = Math.floor(levels.length * p / parts); i < Math.floor(levels.length * (p + 1) / parts); i++) seen[levels[i]] = (seen[levels[i]] ?? 0) + 1;
+      view.push(seen);
+    }
+    print('VIEW ' + JSON.stringify({ request: name, oldestFirst: view }));
+  }
   if (globalThis.pricedNotes?.length) { for (const n of globalThis.pricedNotes) print('PRICED ' + JSON.stringify({ kept: Math.round(n.S), open: Math.round(n.S - n.bound), openWithoutPrice: Math.round(n.S - n.plain), held: n.held })); globalThis.pricedNotes = []; }
   sent.update(JSON.stringify(result.messages));
   const id = `r${process.pid}-${++requests}`;
