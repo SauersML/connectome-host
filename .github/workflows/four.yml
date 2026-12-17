@@ -16,11 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { pr: '818', base: 5f51ccd54bb66e7f336b62ed7b09c072a4cf30b0, test: test/call-log-cleanup.test.ts, os: ubuntu-latest, suite: true }
-          - { pr: '778', base: 1f6c74a5e72609d20c10057d1544cd7012ac7ae3, test: test/identity-home-url.test.ts, os: ubuntu-latest, suite: true }
-          - { pr: '788', base: add768cce4f616fab713aa633371ed7f5e652eba, test: test/token-command.test.ts, os: ubuntu-latest, suite: true }
-          - { pr: '788', base: add768cce4f616fab713aa633371ed7f5e652eba, test: test/token-command.test.ts, os: macos-latest, suite: false }
-          - { pr: '789', base: f23ccdfd2c63fe4941187894f579a6286901a8b1, test: test/agent-deny-tools.test.ts, os: ubuntu-latest, suite: true }
+          - { pr: 'loss', base: 5c189a47e7c124b967145d6abe378f107f3d913a, test: test/update-audit-stores.test.ts, os: ubuntu-latest, suite: true }
     defaults:
       run:
         shell: bash
