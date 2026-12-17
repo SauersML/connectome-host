@@ -4,7 +4,7 @@ on:
 permissions: { contents: read }
 jobs:
   parts:
-    name: clocks inside the setups
+    name: only the tests
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
