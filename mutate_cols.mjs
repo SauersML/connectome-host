@@ -2,11 +2,12 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 const wrong = {
-  'takes labels over the limit': ['if (total > maxTokens)', 'if (total > maxTokens + 40)'],
-  'puts tokens into the wrong cell': ['Math.ceil(tokens[i] / tBucket)', 'Math.floor(tokens[i] / tBucket)'],
-  'forgets the label with the most new material': ['r < (cacheRelevant ? 4 : 3)', 'r < 3'],
+  'takes labels over the limit': ['if (own[T] + from[f + T] > maxTokens)', 'if (own[T] + from[f + T] > maxTokens + 40)'],
+  'puts tokens into the wrong cell': ['Math.ceil(rows[r + T] / tBucket)', 'Math.floor(rows[r + T] / tBucket)'],
+  'forgets the label with the most new material': ['4 * g + (cacheRelevant ? 4 : 3)', '4 * g + 3'],
   'decides ties by who came first': ['signatureOf(a).localeCompare(signatureOf(b))', '0'],
-  'leaves the added part out of the error bound': ['own.fidelity + (d < 0 ? 0 : added[d + 2])', 'own.fidelity'],
+  'leaves the added part out of the error bound': ['rows[own + F] + Math.max(0, next[chosen + F]', 'Math.max(0, next[chosen + F]'],
+  'mixes up the added parts after a pruning in between': ['(r) => delta[r / ROW]', '(r) => delta[0]'],
   'does not empty its cells': ['for (const cell of cellOf)', 'for (const cell of cellOf.slice(1))'],
 };
 let missed = 0;

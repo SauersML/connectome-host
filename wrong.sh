@@ -3,7 +3,9 @@ set -euo pipefail
 for first in 1 1001 2001; do (cd cols && bun cols_judge.mjs $first 8 > /tmp/judge$first.log 2>&1 || echo "ended early" >> /tmp/judge$first.log) & done
 wait
 for first in 1 1001 2001; do echo "==== histories from $first"; tail -40 /tmp/judge$first.log | cut -c1-900; done
-(cd cols && node --test --test-reporter=spec dist/test/adaptive/first-label-pool.test.js 2>&1 | head -60) || true
+echo "==== the red test as it was, on the first form"
+cp -r plain first
+(cd first && git apply ../cols-first.patch && cp ../first-label-pool.test.ts test/adaptive/ && npm ci > npm.log 2>&1; node --test --test-reporter=spec dist/test/adaptive/first-label-pool.test.js 2>&1 | head -60) || true
 (cd cols && node --test --test-reporter=spec dist/test/adaptive/*.test.js > all.log 2>&1 || true; grep '^✖\|^ℹ\|rror\|labels alike\|most labels' all.log | head -40)
 node --max-old-space-size=10000 open-cost.mjs make main /tmp/where 350000 | tail -1
 bun open-cost.mjs live main /tmp/where 3 | tail -1
