@@ -172,9 +172,9 @@ function facts(name, result, t, r) {
   while (same < now.length && now[same] === sentBefore[same]) kept += now[same++].length;
   const c = r?.feasible ? r.selected : null;
   let moved = 0;
-  c?.leafIds?.forEach((id, i) => { const l = c.levels[i] ?? 0; if (levelBefore.has(id) && levelBefore.get(id) !== l) moved++; levelBefore.set(id, l); });
+  for (const id of c?.leafIds ?? c?.frontier.keys() ?? []) { const l = c.frontier.get(id) ?? 0; if (levelBefore.has(id) && levelBefore.get(id) !== l) moved++; levelBefore.set(id, l); }
   print('FACT ' + JSON.stringify({ request: name, ms: Math.round(rows.at(-1).ms), plan: Object.fromEntries(Object.entries(t).filter(([, v]) => typeof v === 'number').map(([k, v]) => [k, Math.round(v)])),
-    proved: !!r?.certificate, moved: c?.leafIds ? moved : null, tokens: c ? Math.round(c.renderedTokens) : null, share: c ? +(c.renderedTokens / WALL).toFixed(4) : null, letters: size, anew: size - kept,
+    proved: !!r?.certificate, moved: c ? moved : null, tokens: c ? Math.round(c.renderedTokens) : null, share: c ? +(c.renderedTokens / WALL).toFixed(4) : null, letters: size, anew: size - kept,
     loss: c ? Math.round(c.fidelityLoss) : null, budget: c ? Math.round(c.budgetPenalty) : null, score: c ? Math.round(c.score) : null }));
   sentBefore = now;
 }

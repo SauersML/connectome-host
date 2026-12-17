@@ -27,7 +27,7 @@ function* history(seed, count) {
     continuityLambda: seed % 2 ? 100 : 1, continuityScale: 500, continuityRecencyHalfLifeTokens: 900, continuityRecencyFloor: 0.2,
     continuityStableHalfLife: 5, continuityStableFloor: 0.25, ageBandSteps: 4,
   };
-  const cell = [200, 200, 50, 1][seed % 4], grid = { tokenBucketSize: cell, continuityBucketSize: cell, fidelityBucketSize: 2 * cell, labelCeiling: [100_000, 3_000, 600][seed % 3] };
+  const fine = seed % 8 === 7, cell = fine ? 1 : [200, 400, 100, 200][seed % 4], grid = { tokenBucketSize: cell, continuityBucketSize: cell, fidelityBucketSize: 2 * cell, labelCeiling: fine ? 400 : [100_000, 3_000, 300][seed % 3] };
   const wall = 2_000 + below(4_000), adoptEpsilon = [10, 200, 1_000][Math.floor(seed / 2) % 3];
   const mergeUp = () => {
     const at = new Map(list.map((c, i) => [c.id, i]));
@@ -106,9 +106,11 @@ const solve = (name, Strategy, step, reuse, hysteresisCertificate) => {
     candidates: r.candidates.map((c) => [c.renderedTokens, c.cacheChurn, c.continuityLoss, c.fidelityLoss, c.budgetPenalty, c.score, Array.from(c.levels ?? []).join('')].join('/')).join(' '),
     floors: `${r.cacheFloor} ${r.continuityFloor}`, counters: JSON.stringify(r.propagation ?? null), enumeration: JSON.stringify(r.enumeration),
   });
-  return { solution, facts, pool: r?.feasible ? r.candidates.length : 0, labels: r?.propagation?.labelsCreated ?? 0, error };
+  const carried = r?.feasible && step.options.presentation ? r.candidates.find((c) => c.continuityLoss === 0 && c.cacheChurn === 0) : undefined;
+  const gain = carried ? (carried.score - Math.min(...r.candidates.map((c) => c.score))) / step.options.adoptEpsilon : null;
+  return { gain, solution, facts, pool: r?.feasible ? r.candidates.length : 0, labels: r?.propagation?.labelsCreated ?? 0, error };
 };
-const count = { histories: 0, compiles: 0, 'searched by both': 0, 'ended with an error in both': 0, 'most candidates': 0, 'labels made': 0 }, differs = {}, errors = {};
+const count = { histories: 0, compiles: 0, 'searched by both': 0, 'close calls (gain from 2/3 to 4/3 of the tolerance)': 0, 'of them just below': 0, 'of them just above': 0, 'ended with an error in both': 0, 'most candidates': 0, 'labels made': 0 }, differs = {}, errors = {};
 let shown = 0;
 const end = performance.now() + Number(minutes) * 60_000;
 for (let seed = Number(first); performance.now() < end; seed++) {
@@ -119,6 +121,7 @@ for (let seed = Number(first); performance.now() < end; seed++) {
     const x = solve('main', main, step, a, proof), y = solve('mine', mine, step, b, proof);
     count.compiles++;
     if (x.labels) count['searched by both']++;
+    if (x.labels && x.gain >= 2 / 3 && x.gain <= 4 / 3) { count['close calls (gain from 2/3 to 4/3 of the tolerance)']++; count[x.gain <= 1 ? 'of them just below' : 'of them just above']++; }
     if (x.error && y.error) { count['ended with an error in both']++; errors[x.error.slice(0, 60)] = (errors[x.error.slice(0, 60)] ?? 0) + 1; }
     count['most candidates'] = Math.max(count['most candidates'], x.pool);
     count['labels made'] += x.labels;

@@ -10,6 +10,8 @@ const wrong = {
   'does not empty its cells': ['for (const cell of cellOf)', 'for (const cell of cellOf.slice(1))'],
 };
 let missed = 0;
+const plain = spawnSync('node', ['--test', '--test-reporter=tap', 'dist/test/adaptive/kv-unified-label-pool.test.js'], { encoding: 'utf8' }).stdout;
+console.log(/^not ok/m.test(plain) ? `THE TEST IS RED WITHOUT ANY MISTAKE, so nothing below counts:\n${plain.slice(0, 3000)}` : 'without a mistake the test is green');
 for (const [name, [from, to]] of Object.entries(wrong)) {
   const files = ['src/adaptive/kv-unified-subtree.ts', 'dist/src/adaptive/kv-unified-subtree.js'], before = files.map((f) => readFileSync(f, 'utf8'));
   files.forEach((f, i) => {
