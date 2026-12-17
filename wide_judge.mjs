@@ -17,7 +17,7 @@ function* history(seed, count) {
   const size = 3 + below(6), base = new Map(), recall = new Map(), picture = new Set();
   let list = made.chunks, factor = 1, number = 0;
   const gaps = [null, null, 'preserveGapBearingSummaries', 'treeifyNonContiguousSummaries'][below(4)], forestOptions = gaps ? { [gaps]: true } : {};
-  const heads = below(3), tails = below(5), leftover = random() < 0.5, whole = random() < 0.85;
+  const heads = below(3), tails = Math.max(0, below(7) - 2), leftover = random() < 0.5, whole = random() < 0.85;
   const priced = (tokens) => Math.max(1, whole ? Math.round(tokens) : tokens);
   const append = () => {
     const chunk = made.addChunk({ id: `m${number++}`, rawTokens: 0 });
@@ -45,7 +45,8 @@ function* history(seed, count) {
   let presentation, cache;
   for (let compile = 0; compile < count; compile++) {
     const events = [];
-    for (let k = below(5); k >= 0; k--) append();
+    const still = compile > 0 && random() < 0.3;
+    for (let k = still ? 0 : 1 + below(5); k > 0; k--) append();
     const open = list.filter((c) => !c.l1Id);
     while (open.length >= size + 6) {
       const twined = gaps && open.length >= 2 * size + 6 && random() < 0.5, ids = open.splice(0, twined ? 2 * size : size).map((c) => c.id);
@@ -79,7 +80,8 @@ function* history(seed, count) {
       headChunkIds: new Set(head.map((c) => c.id)), tailChunkIds: new Set(tail.map((c) => c.id)),
     };
     const kinds = [gaps === 'preserveGapBearingSummaries' && 'summaries with gaps', gaps === 'treeifyNonContiguousSummaries' && 'summaries with gaps taken apart',
-      list.some((c) => c.pinned && c.l1Id) && 'a message fixed raw inside a summary', leftover && 'tail tokens without a message', !whole && 'fractional token counts'].filter(Boolean);
+      list.some((c) => c.pinned && c.l1Id) && 'a message fixed raw inside a summary', leftover && 'tail tokens without a message', !whole && 'fractional token counts',
+      still && 'no new message', [...presentation?.leaves.values() ?? []].some((e) => e.repHash === 'an older text') && 'a text written anew under its id'].filter(Boolean);
     const frontier = yield {
       inputs, events, kinds, maxTokens: random() < 0.1 ? wall * 0.8 : random() < 0.1 ? wall * 1.5 : wall,
       options: {
@@ -95,6 +97,11 @@ function* history(seed, count) {
       const level = frontier.get(leaf.id) ?? 0, repHash = leaf.repHashes[leaf.availableLevels.indexOf(level)], entry = before?.leaves.get(leaf.id);
       return [leaf.id, entry && entry.level === level && entry.repHash === repHash ? entry : { level, repHash, lastChangedSeq: currentSeq }];
     })) };
+    // A text written anew under the same id: every cut loses continuity there, and no unit of the layout is another one.
+    if (random() < 0.3) {
+      const { repHash } = presentation.leaves.get(list[below(list.length)].id);
+      for (const [id, entry] of presentation.leaves) if (entry.repHash === repHash) presentation.leaves.set(id, { ...entry, repHash: 'an older text' });
+    }
     const layout = renderLayout(inputs, new SummaryTree(inputs), frontier), units = layout.units.length;
     cache = { immutablePrefixHash: 'prefix', layout, markers: [Math.ceil(units / 2), units].map((unitIndex) => ({ unitIndex, offset: layout.units[unitIndex]?.offset ?? layout.totalTokens })) };
   }
