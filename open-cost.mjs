@@ -15,6 +15,7 @@ const bun = typeof Bun !== 'undefined';
 const { JsStore } = createRequire(resolve(tree, 'package.json'))('@animalabs/chronicle');
 const { AutobiographicalStrategy, ContextManager } = await import(pathToFileURL(resolve(tree, bun ? 'src/index.ts' : 'dist/src/index.js')).href);
 const print = console.log.bind(console), said = [];
+const clock = process.env.CLOCK ? (await import('./clocks.mjs')).start(AutobiographicalStrategy, ContextManager) : null;
 for (const k of ['error', 'warn', 'info', 'log']) console[k] = (...a) => { said.push(a.map(String).join(' ')); if (process.env.DIAG) print('  |', said.at(-1).slice(0, 1500)); };
 
 const WIDTH = Number(process.env.WIDTH ?? 6);
@@ -27,7 +28,7 @@ const WORDS = 'the agent context cache prefix token memory chunk summary message
 const LONG = (() => { const w = []; for (let n = 0; n < 400_000;) { const x = WORDS[Math.floor(random() * WORDS.length)]; w.push(x); n += x.length + 1; } return w.join(' '); })();
 const words = (tokens) => { const size = Math.max(4, Math.round(tokens * 4)), at = Math.floor(random() * (LONG.length - size)); return LONG.slice(at, at + size); };
 
-const WALL = 860_000, SPARE = 16_000, HEAD = 10_000, RECENT = 160_000, CHUNK = 3_000;
+const WALL = 860_000, SPARE = 16_000, HEAD = 10_000, RECENT = Number(process.env.WINDOW || 160_000), CHUNK = 3_000;
 const membrane = { complete: async () => { throw new Error('no model here'); } };
 const strategyOf = () => new AutobiographicalStrategy({
   adaptiveResolution: true, hierarchical: true, autoTickOnNewMessage: false, compressionModel: 'made-up', summaryParticipant: 'Agent',
@@ -181,9 +182,11 @@ function facts(name, result, t, r) {
   sentBefore = now;
 }
 async function request(name) {
+  clock?.begin();
   const result = await step(name, () => sampled(name, () => manager.compile({ maxTokens: WALL + SPARE, reserveForResponse: SPARE }, undefined, { kvUnifiedImmutablePrefixHash: 'prefix' })));
   const t = strategy._lastKvUnified?.lastTimings ?? {};
   const r = strategy._lastKvUnified?.lastResult;
+  clock?.end(name, rows.at(-1).ms, (t.forestMs ?? 0) + (t.baseSolveMs ?? 0) + (t.demandMs ?? 0), Number(name.split(' ')[1]) <= 2);
   print(`  plan ${Object.entries(t).filter(([, v]) => typeof v === 'number').map(([k, v]) => `${k} ${Math.round(v)}`).join(', ') || 'not seen'} | ${r?.certificate ? 'proved' : r?.feasible ? 'searched' : '-'}, cache ${r?.cacheRelevant ? 'counts' : 'does not count'} | ${result.messages.length} messages sent`);
   if (process.env.SCORES && r?.feasible) {
     const show = (c) => `score ${Math.round(c.score)} = fidelity ${Math.round(c.fidelityLoss)} + budget ${Math.round(c.budgetPenalty)} + rest ${Math.round(c.score - c.fidelityLoss - c.budgetPenalty)} (churn ${Math.round(c.cacheChurn)}, continuity ${Math.round(c.continuityLoss)}), ${Math.round(c.renderedTokens)} tokens`;
@@ -222,6 +225,11 @@ for (let k = 2; k <= Number(amount); k++) {
   await request(`request ${k}`);
 }
 digest = sent.digest('hex').slice(0, 12);
+if (clock) print(clock.table());
+for (const [what, rule] of [['request', /^request \d+$/], ['answer noted', /accepted$/], ['message added', /^message/]]) {
+  const list = rows.filter((x) => rule.test(x.name)).slice(2).map((x) => x.ms).sort((a, b) => a - b);
+  print(`STEPS ${what}: median ${list[list.length >> 1]} ms, most ${list.at(-1)} of ${list.length}`);
+}
 manager.close(); store.close();
 const upto = rows.findIndex((r) => r.name === 'request 1');
 print(`TOTAL ${mode} ${bun ? 'bun' : 'node'} | to the first request ${rows.slice(0, upto + 1).reduce((s, r) => s + r.ms, 0)} ms | sent ${digest} | lines printed by context-manager ${said.length}`);
