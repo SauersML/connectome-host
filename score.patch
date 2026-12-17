@@ -1,0 +1,213 @@
+diff --git a/src/adaptive/kv-unified-subtree.ts b/src/adaptive/kv-unified-subtree.ts
+index e8513b4..3b57398 100644
+--- a/src/adaptive/kv-unified-subtree.ts
++++ b/src/adaptive/kv-unified-subtree.ts
+@@ -8,7 +8,7 @@ import {
+   type CanonicalSummary,
+   type MinimumTokenResult,
+ } from './kv-unified.js';
+-import type { FrontierTraceSource, TerminalPolicyEvaluator } from './kv-unified-terminal.js';
++import type { CarriedSums, FrontierTraceSource, TerminalPolicyEvaluator } from './kv-unified-terminal.js';
+ import { scoreBoundedCandidates } from './kv-unified-selective.js';
+ import {
+   ExactKvUnifiedPolicySolver,
+@@ -411,10 +411,14 @@ export class SubtreeMemoSolver {
+     options.onProgress?.({ phase: 'propagated', elapsedMs: performance.now() - this.started, states: this.states, labels: labels.length });
+ 
+     const { evaluator } = this;
+-    const terminal: { trace: FrontierTraceSource; tokens: number }[] = [];
++    // No label holds what the leaves outside the middle lose: it is the same for every cut.
++    let outside = 0;
++    for (let i = 0; i < this.leaves.length; i++) if (this.external[i]) outside += this.continuity(i, 0);
++    const terminal: { trace: FrontierTraceSource; tokens: number; carried?: CarriedSums }[] = [];
+     for (const label of labels) {
+-      const finished = this.emitTail(label);
+-      if (finished.tokens <= options.maxTokens) terminal.push({ trace: traceSource(finished.trace), tokens: finished.tokens });
++      const { trace, tokens, extension, fidelity, continuity, cache } = this.emitTail(label);
++      if (tokens <= options.maxTokens) terminal.push({ trace: traceSource(trace), tokens,
++        carried: { extension, fidelity, continuity: continuity + outside, matchedUnits: cache.matchedUnits } });
+     }
+     const feasibility = this.knownFeasibility;
+     const roundoff = 32 * Number.EPSILON * this.leaves.length * Math.max(1, options.maxTokens);
+@@ -440,7 +444,7 @@ export class SubtreeMemoSolver {
+       ? new ExactKvUnifiedPolicySolver(this.inputs, forest).scorePreparedCandidates(
+           terminal.map((candidate) => evaluator.candidate(candidate.trace, candidate.tokens)), options, stats, this.cacheRelevant)
+       : scoreBoundedCandidates(
+-          terminal.map((candidate) => evaluator.estimate(candidate.trace, candidate.tokens)), options, stats, this.cacheRelevant, evaluator.orderedLeafIds);
++          terminal.map((candidate) => evaluator.estimate(candidate.trace, candidate.tokens, candidate.carried)), options, stats, this.cacheRelevant, evaluator.orderedLeafIds);
+     this.lastStats = this.stats;
+     this.dropDeparted();
+     if (this.diag) {
+@@ -848,15 +852,18 @@ export class SubtreeMemoSolver {
+   }
+ 
+   private emitTail(label: Label): Label {
+-    let finished = label;
++    // What is still buffered comes before the tail, and each tail unit before the next.
++    let finished = this.flush(label, Number.POSITIVE_INFINITY);
+     if (!finished.cache.intact) {
+       // No unit matching: one sum instead of an object per tail unit.
+       let tokens = 0, extension = 0;
+       for (const unit of this.tail) { tokens += unit.tokens; if (unit.extension) extension += unit.tokens; }
+       return { ...finished, tokens: finished.tokens + tokens, extension: finished.extension + extension };
+     }
+-    for (const unit of this.tail) finished = this.emit(finished, unit.kind, unit.key, unit.tokens, unit.extension, unit.sequence);
+-    return this.flush(finished, Number.POSITIVE_INFINITY);
++    for (const unit of this.tail) {
++      finished = this.flush(this.emit(finished, unit.kind, unit.key, unit.tokens, unit.extension, unit.sequence), Number.POSITIVE_INFINITY);
++    }
++    return finished;
+   }
+ 
+   // ---- pruning (the DAG engines' grid, on labels measured from any origin) ----
+diff --git a/src/adaptive/kv-unified-terminal.ts b/src/adaptive/kv-unified-terminal.ts
+index 64e83ca..598160d 100644
+--- a/src/adaptive/kv-unified-terminal.ts
++++ b/src/adaptive/kv-unified-terminal.ts
+@@ -61,6 +61,15 @@ interface CompiledAction {
+   readonly emissions: Uint32Array;
+ }
+ 
++/** What a search has summed up for a complete cut while composing it. */
++export interface CarriedSums {
++  readonly extension: number;
++  readonly fidelity: number;
++  readonly continuity: number;
++  /** Leading units of the cut that are the accepted layout's. */
++  readonly matchedUnits: number;
++}
++
+ export function visitFrontierTrace(trace: FrontierTraceReference,
+   visit: (ids: readonly ChunkId[], level: number) => void): void {
+   if (trace && 'forEachAssignment' in trace) trace.forEachAssignment(visit);
+@@ -101,6 +110,7 @@ export class TerminalPolicyEvaluator {
+   private readonly emissionAtLeaf: Uint32Array;
+   private readonly previousUnits: Uint32Array;
+   private readonly markerUnits: ReadonlySet<number>;
++  private cachedTokens: Float64Array | null | undefined;
+   private readonly headCode: number;
+   private readonly tailCode: number;
+   private readonly tailCodes: readonly number[];
+@@ -322,10 +332,27 @@ export class TerminalPolicyEvaluator {
+   /** Sum compiled action terms instead of scanning every leaf for every cut.
+    * Cache is exact: deduplicate emitted units, sort their first assigned leaf
+    * indices, and perform the same chronological offset/extension arithmetic.
+-   * No cache-prefix estimate from propagation is trusted here. */
+-  estimate(trace: FrontierTraceReference, renderedTokens: number): BoundedPolicyCandidate {
++   *
++   * `carried` makes the walk unnecessary: the losses are the same terms added
++   * in another order, which the intervals allow for, and whole token counts
++   * add up to the same in any order. Of the cache only the number of matched
++   * units is taken over; its tokens are today's, not the receipt's. A cut
++   * without continuity loss is walked all the same, to tell whether it is the
++   * accepted one. */
++  estimate(trace: FrontierTraceReference, renderedTokens: number, carried?: CarriedSums): BoundedPolicyCandidate {
+     let exact: UnscoredCandidate | undefined;
+     const refine = () => exact ??= this.candidate(trace, renderedTokens);
++    const cached = carried && carried.continuity > 0 ? this.cachedAfter() : null;
++    if (carried && cached) {
++      return {
++        renderedTokens, budgetPenalty: budgetPenalty(renderedTokens, this.maxTokens, this.policy),
++        cacheChurn: this.cacheRelevant ? Math.max(0, renderedTokens - cached[carried.matchedUnits] - carried.extension) *
++          Math.max(0, this.policy.cacheWritePrice - this.policy.cacheReadPrice) : 0,
++        fidelity: nonnegativeSumInterval(carried.fidelity, this.ids.length),
++        continuity: nonnegativeSumInterval(carried.continuity, this.ids.length),
++        matchesPresentation: false, exact: refine,
++      };
++    }
+     let fidelity = 0, continuity = 0, matches = true, leaves = 0, unitCount = 0;
+     const generation = ++this.generation;
+     visitFrontierTrace(trace, (ids, level) => {
+@@ -385,6 +412,20 @@ export class TerminalPolicyEvaluator {
+     };
+   }
+ 
++  /** Tokens up to the last marker within the first k accepted units, at today's
++   * sizes, by k. Null where a token count is not whole. */
++  private cachedAfter(): Float64Array | null {
++    if (this.cachedTokens !== undefined) return this.cachedTokens;
++    if (!this.unitTokens.every(Number.isInteger)) return this.cachedTokens = null;
++    const cached = new Float64Array(this.previousUnits.length + 1);
++    let offset = 0;
++    for (let k = 1; k < cached.length; k++) {
++      offset += this.unitTokens[this.previousUnits[k - 1]];
++      cached[k] = this.markerUnits.has(k) ? offset : cached[k - 1];
++    }
++    return this.cachedTokens = cached;
++  }
++
+   private fill(trace: FrontierTraceReference | FrontierLevels): void {
+     if (trace && 'levels' in trace) {
+       if (trace.levels.length !== this.levels.length) {
+diff --git a/test/adaptive/kv-unified-terminal.test.ts b/test/adaptive/kv-unified-terminal.test.ts
+index 9f3168a..9d5ea3a 100644
+--- a/test/adaptive/kv-unified-terminal.test.ts
++++ b/test/adaptive/kv-unified-terminal.test.ts
+@@ -2,7 +2,7 @@ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import { CanonicalSummaryForest } from '../../src/adaptive/kv-unified.js';
+ import { ExactKvUnifiedPolicySolver, type AcceptedPresentationReference } from '../../src/adaptive/kv-unified-policy.js';
+-import { TerminalPolicyEvaluator, type FrontierTrace } from '../../src/adaptive/kv-unified-terminal.js';
++import { TerminalPolicyEvaluator, visitFrontierTrace, type FrontierTrace } from '../../src/adaptive/kv-unified-terminal.js';
+ import { ParetoKvUnifiedPolicySolver } from '../../src/adaptive/kv-unified-pareto.js';
+ import { SummaryTree } from '../../src/adaptive/summary-tree.js';
+ import { renderLayout } from '../../src/adaptive/render-offsets.js';
+@@ -90,6 +90,58 @@ test('prepared terminal metrics exactly match rendering and oracle sums across c
+   }
+ });
+ 
++test('a searched cut is estimated from the sums the search carried as from a walk through it', () => {
++  const { estimate } = TerminalPolicyEvaluator.prototype;
++  const seen = { fromSums: 0, matched: 0, extension: 0, outside: 0, accepted: 0, fractional: 0 };
++  let fractional = false, outside = false;
++  TerminalPolicyEvaluator.prototype.estimate = function (this: TerminalPolicyEvaluator, trace, tokens, carried) {
++    let walks = 0;
++    const watched = { forEachAssignment: (visit: Parameters<typeof visitFrontierTrace>[1]) => { walks++; visitFrontierTrace(trace, visit); } };
++    const told = estimate.call(this, watched, tokens, carried);
++    const walked = walks > 0;
++    const exact = this.candidate(trace, tokens);
++    assert.equal(told.cacheChurn, exact.cacheChurn);
++    assert.equal(told.budgetPenalty, exact.budgetPenalty);
++    assert.equal(told.matchesPresentation, exact.matchesPresentation);
++    for (const [interval, loss] of [[told.fidelity, exact.fidelityLoss], [told.continuity, exact.continuityLoss]] as const) {
++      assert.ok(interval.lower <= loss && loss <= interval.upper && interval.upper - interval.lower <= 1e-9 * loss, `${loss} in ${JSON.stringify(interval)}`);
++    }
++    if (!carried) return told;
++    if (walked) {
++      if (told.matchesPresentation) seen.accepted++;
++      if (fractional) seen.fractional++;
++      assert.ok(fractional || exact.continuityLoss === 0, 'a cut was walked for no reason');
++    } else {
++      seen.fromSums++;
++      if (carried.matchedUnits > 1) seen.matched++;
++      if (carried.extension > 0) seen.extension++;
++      if (outside) seen.outside++;
++    }
++    return told;
++  };
++  try {
++    for (let seed = 1; seed <= 600; seed++) {
++      const { inputs, options } = seededPolicyFixture(seed, true, seed % 3 === 0);
++      fractional = seed % 5 === 0;
++      if (fractional) inputs.chunks[1].rawTokens += 0.1;
++      const forest = new CanonicalSummaryForest(inputs, { preserveGapBearingSummaries: true });
++      outside = forest.orderedLeaves().some((leaf) => {
++        const entry = options.presentation?.leaves.get(leaf.id);
++        return leaf.externallyAccounted && !!entry && (entry.level !== 0 || entry.repHash !== leaf.repHashes[0]);
++      });
++      // Twice, so that the second search composes sets kept from the first.
++      const reuse = {};
++      for (let k = 0; k < 2; k++) {
++        const solved = new ParetoKvUnifiedPolicySolver(inputs, forest).solve({ ...options, reuse, engine: 'subtree', terminalEvaluation: 'selective' });
++        assert.ok(solved.feasible || seed % 5 === 0);
++      }
++    }
++  } finally {
++    TerminalPolicyEvaluator.prototype.estimate = estimate;
++  }
++  for (const [what, times] of Object.entries(seen)) assert.ok(times > 20, `${what}: ${JSON.stringify(seen)}`);
++});
++
+ test('general scoring does not reread every source token cost for every candidate', () => {
+   const chronicle = buildChronicleWithChain({ chunkCount: 64, tokensPerChunk: 90, mergeThreshold: 2, recallPairTokens: 55 });
+   const inputs: PickerInputs = {
