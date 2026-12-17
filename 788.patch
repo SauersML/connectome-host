@@ -1,0 +1,120 @@
+diff --git a/README.md b/README.md
+index 6de08a81..625733a8 100644
+--- a/README.md
++++ b/README.md
+@@ -403,9 +403,9 @@ by default) for slow tools. For provider failures, see [`agent.retry`](#provider
+ }
+ ```
+ 
+-- **When it runs.** For every connection to a ws(s) server; for an http(s) server at first use and again after a 401, and, while it fails and no `token` is set, on every request.
++- **When it runs.** For every connection to a ws(s) server; for an http(s) server at first use and again after a 401. While it fails and no `token` is set, each http(s) request runs it three times, so one that hangs holds each request up for 45 s.
+ - **How it runs.** Without a shell, in the host's working directory, with no input and the environment a stdio server would get (below). Give it secrets through `env`: other users of the machine can read arguments.
+-- **What it prints.** The token, as one line of printable ASCII, within 15 s. Once it exits or runs out of time, whatever it started is ended too.
++- **What it prints.** The token, as one line of printable ASCII, within 15 s. Once it exits or runs out of time, whatever it started is ended too, except a process that made a process group of its own. A command still running when the host stops is ended with it, but not when a signal ends the host at once, as one can during its start.
+ - **When it fails.** The log says why, without its output, and the connection goes on with `token`, or with no credential. On a ws(s) server, `credentialRequired: true` fails the connection instead, and `reconnect: true` tries again.
+ 
+ Servers connect one after another at start, so a slow command delays the start.
+diff --git a/changelog.d/mcp-token-command.added.md b/changelog.d/mcp-token-command.added.md
+index 139cb80b..2d13486f 100644
+--- a/changelog.d/mcp-token-command.added.md
++++ b/changelog.d/mcp-token-command.added.md
+@@ -1,4 +1,5 @@
+ - Recipe `mcpServers.<id>.tokenCommand`: a program and its arguments that
+   prints a `url` server's token. It runs for every connection to a ws(s)
+   server, so a single-use token works there, and for an http(s) server at first
+-  use and after a 401. An agent's own overlay can't set it.
++  use and after a 401, or three times a request while it fails and no `token` is
++  set. An agent's own overlay can't set it.
+diff --git a/src/token-command.ts b/src/token-command.ts
+index c9c6ee36..1843b9e2 100644
+--- a/src/token-command.ts
++++ b/src/token-command.ts
+@@ -16,6 +16,10 @@ export const HOST_VARIABLES = [
+ 
+ const MAX_PRINTED = 64 * 1024;
+ 
++/** Ends each command that still runs. The host does it on exit: they are in process groups of their own, which no signal to its group reaches. */
++const running = new Set<() => void>();
++process.on('exit', () => { for (const end of running) end(); });
++
+ /** A server's `accessProvider` from its `tokenCommand`, which gets the environment a stdio server would.
+  *  A failure is logged here, since agent-framework logs only its length, and without the command's
+  *  output, which may hold a credential. */
+@@ -35,6 +39,7 @@ export function tokenCommandProvider(
+       if (child.pid === undefined) return;
+       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* none of it is left */ }
+     };
++    running.add(endGroup);
+     let printed = '';
+     let limit: ReturnType<typeof setTimeout> | undefined;
+     const failure = await new Promise<string | undefined>((end) => {
+@@ -50,6 +55,7 @@ export function tokenCommandProvider(
+     });
+     clearTimeout(limit);
+     if (failure !== undefined) endGroup();
++    running.delete(endGroup);
+     child.stdout.destroy();
+     const token = printed.trim();
+     const why = failure ?? (token === '' ? 'printed nothing'
+diff --git a/test/token-command.test.ts b/test/token-command.test.ts
+index 5e35bccd..084368e7 100644
+--- a/test/token-command.test.ts
++++ b/test/token-command.test.ts
+@@ -20,6 +20,15 @@ function mintScript(dir: string): string {
+   return script;
+ }
+ 
++/** Waits until the process whose id `file` holds has ended. */
++async function processEnded(file: string): Promise<true> {
++  const pid = Number(readFileSync(file, 'utf8'));
++  while (true) {
++    try { process.kill(pid, 0); } catch { return true; }
++    await Bun.sleep(10);
++  }
++}
++
+ describe('tokenCommandProvider', () => {
+   test('a started host runs the command for every connection, with the entry\'s env and none of the host\'s secrets', async () => {
+     const dir = mkdtempSync(join(tmpdir(), 'token-command-'));
+@@ -68,13 +77,7 @@ describe('tokenCommandProvider', () => {
+     const dir = mkdtempSync(join(tmpdir(), 'token-command-'));
+     const logged = spyOn(console, 'error').mockImplementation(() => {});
+     const started = join(dir, 'pid');
+-    const ended = async () => {
+-      const pid = Number(readFileSync(started, 'utf8'));
+-      while (true) {
+-        try { process.kill(pid, 0); } catch { return true; }
+-        await Bun.sleep(10);
+-      }
+-    };
++    const ended = () => processEnded(started);
+     try {
+       expect(await tokenCommandProvider(sh('read x; echo "token$x"'))()).toBe('token');
+       expect(await tokenCommandProvider(sh(`sleep 60 & echo $! > "${started}"; echo token`))()).toBe('token');
+@@ -88,6 +91,26 @@ describe('tokenCommandProvider', () => {
+     }
+   });
+ 
++  test('a command still running when the host exits ends with it', async () => {
++    const dir = mkdtempSync(join(tmpdir(), 'token-command-'));
++    const started = join(dir, 'pid');
++    writeFileSync(started, '');
++    const host = Bun.spawn([process.execPath, '-e', `
++      import { tokenCommandProvider } from ${JSON.stringify(join(import.meta.dir, '../src/token-command.ts'))};
++      process.once('SIGTERM', () => process.exit(0));
++      await tokenCommandProvider(${JSON.stringify(sh(`echo $$ > "${started}"; exec sleep 60`))})();
++    `], { stdin: 'ignore', stdout: 'ignore', stderr: 'inherit' });
++    try {
++      while (readFileSync(started, 'utf8') === '' && host.exitCode === null) await Bun.sleep(10);
++      host.kill('SIGTERM');
++      expect(await host.exited).toBe(0);
++      expect(await processEnded(started)).toBe(true);
++    } finally {
++      host.kill('SIGKILL');
++      rmSync(dir, { recursive: true, force: true });
++    }
++  });
++
+   test('a command that fails or prints no token rejects, and logs why without its output', async () => {
+     const logged = spyOn(console, 'error').mockImplementation(() => {});
+     try {

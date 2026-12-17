@@ -1,0 +1,255 @@
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 62e26790..68224232 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -420,7 +420,7 @@ Under `$DATA_DIR` (default `./data`):
+ | `sessions/<id>/operator-actions.jsonl` | Operator surgery log. |
+ | `sessions/<id>/mcpl-stderr/<server>.log` | MCPL server stderr. |
+ | `sessions/<id>.import-source.json` | Provenance sidecar written by the importers. |
+-| `llm-calls.<iso>.jsonl` | Provider call log, one per process. |
++| `llm-calls.<iso>.jsonl` | Provider call log, one per process. A start deletes old ones past 2 GB (`LLM_CALLS_KEEP_GB`). |
+ | `lessons.json` | Lesson store (shared by every session in the data dir). |
+ | `model-facts.json`, `thinking-binding.json` | What Anthropic's Models API said of the recipe's models (window, output, effort levels, thinking types, lifecycle), and what the start-up probe found this account does with a signed thinking block; both read at start, kept for the next. |
+ | `observers.json`, `identity-key.pem` | WebUI observer grants; identity keypair, with its registration's record `identity-key.json`, which names the home the pair belongs to. Every other home's pair (`modules.identity.home` and `homes`) is `identity-key.<home>.pem` and `.json`. |
+diff --git a/README.md b/README.md
+index 3357749a..ed0e8772 100644
+--- a/README.md
++++ b/README.md
+@@ -1165,7 +1165,7 @@ From npm, `bun add @animalabs/connectome-host` or `npm install @animalabs/connec
+ | `CONNECTOME_OPS_WEBHOOK` | — | Webhook for ops alerts |
+ | `COUNT_TOKENS_MODEL` | the agent's model | Override the model used for exact token counts in the context-makeup panel. To make an exact count, the host sends the agent's next request to Anthropic's API, or to `ANTHROPIC_BASE_URL` when that is set |
+ | `LLM_CALLS_FULL_PAYLOADS` | off | `1`/`true`: keep the full request on every llm-calls log entry (large; a line over 16 MiB drops it) |
+-| `LLM_CALLS_KEEP_GB` | `2` | At start, delete the oldest `llm-calls` files until the rest fit in this many GB. The newest four always stay. `all` deletes none. To keep one file, move, rename or compress it |
++| `LLM_CALLS_KEEP_GB` | `2` | At start, delete the oldest `llm-calls` files until the rest fit in this many GB. The newest four, and any changed in the last three days, always stay. `all` deletes none. To keep one file for good, move, rename or compress it |
+ | `THINKING_BINDING_PROBE` | on | `off`: skip the start-up check of what the account does with a signed thinking block whose earlier conversation changed (see `docs/DEPLOYMENTS.md`'s "Refusals and signed thinking"); agents on a model whose thinking binds then leave such thinking out, as on an account that refuses it |
+ | `GATE_TELEMETRY` | off | `1`: send `x-gate-*` telemetry headers — only when `ANTHROPIC_BASE_URL` is also set |
+ 
+diff --git a/changelog.d/640-old-call-logs.breaking.md b/changelog.d/640-old-call-logs.breaking.md
+new file mode 100644
+index 00000000..e630cd94
+--- /dev/null
++++ b/changelog.d/640-old-call-logs.breaking.md
+@@ -0,0 +1,9 @@
++- **Operators:** the first start after this update deletes old request logs. At
++  each start the host now deletes the oldest `llm-calls.*.jsonl` files in its
++  data directory until the rest fit in 2 GB. The newest four, and any changed in
++  the last three days, always stay. Before, nothing ever deleted them (#640).
++  **Migration:** to keep them all, set `LLM_CALLS_KEEP_GB=all` before updating,
++  in the host's `.env` or its service's environment. Another number sets another
++  limit in GB. **Unchanged:** logs you moved, renamed or compressed, every other
++  file, and every subdirectory. A fleet child's logs are deleted only by that
++  child's own start, in its own data directory.
+diff --git a/changelog.d/640-old-call-logs.changed.md b/changelog.d/640-old-call-logs.changed.md
+deleted file mode 100644
+index 23f5271d..00000000
+--- a/changelog.d/640-old-call-logs.changed.md
++++ /dev/null
+@@ -1,5 +0,0 @@
+-- **Operators:** the first start after this update deletes old request logs. At
+-  each start the host now deletes the oldest `llm-calls.*.jsonl` files in its
+-  data directory until the rest fit in 2 GB; the newest four always stay. Set
+-  `LLM_CALLS_KEEP_GB=all` before updating to keep them all, or to another number
+-  of GB (#640). Before, nothing ever deleted them.
+diff --git a/docs/DEPLOYMENTS.md b/docs/DEPLOYMENTS.md
+index 49be0ec9..4319ee83 100644
+--- a/docs/DEPLOYMENTS.md
++++ b/docs/DEPLOYMENTS.md
+@@ -164,7 +164,8 @@ under the working directory):
+   In readline mode they go to `data/readline-error.log` instead (below).
+ - Raw model calls go to `data/llm-calls.<iso>.jsonl`, a new file at each start
+   of the process. The file is for forensics, and it is large.
+-  A start deletes the oldest of them past 2 GB (`LLM_CALLS_KEEP_GB`).
++  A start deletes the oldest of them past 2 GB (`LLM_CALLS_KEEP_GB`), but never
++  the newest four or one changed in the last three days.
+ - `logs/failures.log` holds JSONL records of failures and ops alerts (below).
+   Its path is relative to the process's **working directory**, not to
+   `DATA_DIR`.
+diff --git a/docs/claude-code-ingest.md b/docs/claude-code-ingest.md
+index b3f27769..dc48992c 100644
+--- a/docs/claude-code-ingest.md
++++ b/docs/claude-code-ingest.md
+@@ -685,7 +685,8 @@ gateway/key, a copy of the compiled request from `llm-calls`):
+ 1. **Replay at the live envelope**: `stream: true`, production `max_tokens`, real
+    tool definitions. A `max_tokens: 200` replay is a false pass.
+ 2. **Diff first** — last passing payload vs first refusing. Sudden onset ⇒ discrete
+-   cause; "diffuse" must be earned.
++   cause; "diffuse" must be earned. Set `LLM_CALLS_KEEP_GB=all` before you restart
++   the resident meanwhile: a start can delete the log with the passing one.
+ 3. **Split by region** before bisecting: summaries-only vs head+tail vs full.
+ 4. **Rank by size**; test the largest objects.
+ 5. **Mass-matched controls** — every removal arm needs an equal-or-larger control
+diff --git a/src/call-log-cleanup.ts b/src/call-log-cleanup.ts
+index e718fcfa..5798ce79 100644
+--- a/src/call-log-cleanup.ts
++++ b/src/call-log-cleanup.ts
+@@ -1,19 +1,28 @@
+ import { lstatSync, readdirSync, unlinkSync } from 'node:fs';
+ import { join } from 'node:path';
+ 
+-/** As many as the call ledger reads at start. */
++/** As many as the call ledger reads at start. It reads the last changed, which
++ *  can be others once a copy has reset the modified times. */
+ const NEWEST_KEPT = 4;
++/** Long enough for a weekend: a restart loop adds logs all the time, and must
++ *  not push out the one that shows how it began. */
++const DAYS_KEPT = 3;
++
++const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`;
+ 
+ /** Deletes the oldest llm-calls files in `dataDir` until the rest fit in
+- *  `keepGb`, and never the newest four; `all` deletes none. Their names give
+- *  the order: an update copies them, which can change their modified times. */
++ *  `keepGb`; `all` deletes none. The newest four always stay, and so does each
++ *  one changed in the last three days, this process's own among them. Their
++ *  names give the order: an update copies them, which can change their
++ *  modified times. */
+ export function deleteOldCallLogs(dataDir: string, keepGb = process.env.LLM_CALLS_KEEP_GB?.trim() || '2'): void {
+   const limit = keepGb === 'all' ? Infinity : Number(keepGb) * 1e9;
+   if (!(limit >= 0)) {
+     console.error(`[llm-calls] LLM_CALLS_KEEP_GB=${JSON.stringify(keepGb)} is neither a number of GB nor "all", so no old request log is deleted`);
+     return;
+   }
+-  let kept = 0;
++  const recent = Date.now() - DAYS_KEPT * 24 * 60 * 60 * 1000;
++  let total = 0;
+   let deleted = 0;
+   let freed = 0;
+   let failure: unknown;
+@@ -22,11 +31,14 @@ export function deleteOldCallLogs(dataDir: string, keepGb = process.env.LLM_CALL
+       .filter((name) => /^llm-calls\.\d{4}-\d\d-\d\dT[\d-]+Z\.jsonl$/.test(name))
+       .sort()
+       .reverse()
+-      .map((name) => ({ path: join(dataDir, name), stat: lstatSync(join(dataDir, name)) }))
+-      .filter(({ stat }) => stat.isFile());
++      .flatMap((name) => {
++        const path = join(dataDir, name);
++        const stat = lstatSync(path, { throwIfNoEntry: false });
++        return stat?.isFile() ? [{ path, stat }] : [];
++      });
+     for (const [index, { path, stat }] of logs.entries()) {
+-      kept += stat.size;
+-      if (index < NEWEST_KEPT || kept <= limit) continue;
++      total += stat.size;
++      if (index < NEWEST_KEPT || stat.mtimeMs > recent || total <= limit) continue;
+       try {
+         unlinkSync(path);
+         deleted++;
+@@ -39,7 +51,8 @@ export function deleteOldCallLogs(dataDir: string, keepGb = process.env.LLM_CALL
+     failure = error;
+   }
+   if (deleted > 0) {
+-    console.error(`[llm-calls] deleted the ${deleted} oldest request logs (${(freed / 1e9).toFixed(1)} GB) to keep ${keepGb} GB; LLM_CALLS_KEEP_GB=all keeps every one`);
++    console.error(`[llm-calls] deleted ${deleted} old request log${deleted === 1 ? '' : 's'} (${gb(freed)}), ${gb(total - freed)} left. ` +
++      `The limit is ${keepGb} GB, and the newest ${NEWEST_KEPT} and those of the last ${DAYS_KEPT} days always stay; LLM_CALLS_KEEP_GB=all keeps every one`);
+   }
+-  if (failure) console.error('[llm-calls] some old request logs could not be deleted:', failure);
++  if (failure) console.error('[llm-calls] not every old request log could be deleted:', failure);
+ }
+diff --git a/src/index.ts b/src/index.ts
+index 4f230581..4e95b2ab 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -1071,7 +1071,6 @@ async function main() {
+     },
+   });
+ 
+-  deleteOldCallLogs(config.dataDir);
+   // One JSONL call log per process lifetime.
+   const llmLogPath = join(
+     config.dataDir,
+@@ -1339,6 +1338,9 @@ async function main() {
+     route: `${provider} ${process.env.ANTHROPIC_BASE_URL ?? ''}`.trim(),
+   });
+   const framework = await createFramework(membrane, storePath, recipe, agentName, settingsModule, callLedger, quotaMeter, credentials, !!codexGate, extensions);
++  // Once the store is open: its lock refuses a second host on this data
++  // directory, which must not delete the first one's logs.
++  deleteOldCallLogs(config.dataDir);
+ 
+   const app: AppContext = {
+     framework,
+diff --git a/test/call-log-cleanup.test.ts b/test/call-log-cleanup.test.ts
+index 5e47a15f..14c55e33 100644
+--- a/test/call-log-cleanup.test.ts
++++ b/test/call-log-cleanup.test.ts
+@@ -1,3 +1,4 @@
++import { JsStore } from '@animalabs/chronicle';
+ import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+ import { tmpdir } from 'node:os';
+@@ -30,7 +31,7 @@ describe('old request logs at start', () => {
+   test('over the limit, the oldest go until the rest fit, and one line says so', () => {
+     deleteOldCallLogs(dir, KB(5.5));
+     expect(left()).toEqual([3, 4, 5, 6, 7].map(log));
+-    expect(said.mock.calls.map(([line]) => line)).toEqual([expect.stringContaining('deleted the 2 oldest request logs')]);
++    expect(said.mock.calls.map(([line]) => line)).toEqual([expect.stringContaining('deleted 2 old request logs (0.0 GB), 0.0 GB left')]);
+   });
+ 
+   test('under the limit, or with `all`, none go', () => {
+@@ -51,6 +52,21 @@ describe('old request logs at start', () => {
+     expect(left()).toEqual([4, 5, 6, 7].map(log));
+   });
+ 
++  test('a restart loop pushes the log from before it out after three days, not before', () => {
++    const changed = (daysAgo: number): void => {
++      const at = Date.now() / 1000 - daysAgo * 24 * 60 * 60;
++      utimesSync(join(dir, log(3)), at, at);
++    };
++    writeFileSync(join(dir, log(3)), 'x'.repeat(3000));
++    changed(2.9);
++    deleteOldCallLogs(dir, KB(2));
++    expect(left()).toEqual([3, 4, 5, 6, 7].map(log));
++    changed(3.1);
++    deleteOldCallLogs(dir, KB(2));
++    expect(left()).toEqual([4, 5, 6, 7].map(log));
++    expect(said).toHaveBeenLastCalledWith(expect.stringContaining('deleted 1 old request log ('));
++  });
++
+   test('only llm-calls files go: not another file, a renamed or compressed log, a folder or a link', () => {
+     const files = ['headless.log', 'llm-calls.keep.jsonl', `${log(1)}.gz`, `${log(1)}.zst`];
+     const folder = 'llm-calls.2025-01-01T00-00-00-000Z.jsonl';
+@@ -70,18 +86,40 @@ describe('old request logs at start', () => {
+     expect(said).toHaveBeenCalledTimes(1);
+   });
+ 
+-  test('a host deletes them when it starts', async () => {
++  /** Runs a host in `dir` for one message. */
++  async function start(keepGb: string): Promise<{ code: number; errors: string }> {
+     const recipe = JSON.parse(readFileSync('recipes/mock-test.json', 'utf-8')) as { modules?: object };
+     writeFileSync(join(dir, 'recipe.json'), JSON.stringify({ ...recipe, modules: { ...recipe.modules, webui: false } }));
+     const host = Bun.spawn(['bun', resolve('src/index.ts'), 'recipe.json'], {
+       cwd: dir,
+-      env: { ...process.env, DATA_DIR: dir, LLM_CALLS_KEEP_GB: '0' },
++      env: { ...process.env, DATA_DIR: dir, LLM_CALLS_KEEP_GB: keepGb },
+       stdin: new TextEncoder().encode('hello\n'),
+       stdout: 'ignore',
+-      stderr: 'ignore',
++      stderr: 'pipe',
+       timeout: 30_000,
+     });
+-    expect(await host.exited).toBe(0);
+-    expect(left().filter((name) => name.startsWith('llm-calls.2026-01'))).toEqual([4, 5, 6, 7].map(log));
++    return { errors: await new Response(host.stderr).text(), code: await host.exited };
++  }
++  const old = (): string[] => left().filter((name) => name.startsWith('llm-calls.2026-01'));
++
++  test('a host deletes them when it starts', async () => {
++    const { code, errors } = await start('0');
++    expect(code, errors).toBe(0);
++    expect(old()).toEqual([4, 5, 6, 7].map(log));
+   }, 60_000);
++
++  test('a start that finds its store in use by another process deletes none', async () => {
++    const first = await start('all');
++    expect(first.code, first.errors).toBe(0);
++    const [session] = readdirSync(join(dir, 'sessions'));
++    const store = JsStore.openOrCreate({ path: join(dir, 'sessions', session!) });
++    try {
++      const second = await start('0');
++      expect(second.code).not.toBe(0);
++      expect(second.errors).toMatch(/locked/i);
++    } finally {
++      store.close();
++    }
++    expect(old()).toHaveLength(7);
++  }, 90_000);
+ });

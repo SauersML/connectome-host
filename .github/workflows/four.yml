@@ -1,0 +1,65 @@
+name: Temporary, four suites
+
+on:
+  push:
+    branches: [tmp/four-1217]
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: "#${{ matrix.pr }} (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pr: '818', base: 5f51ccd54bb66e7f336b62ed7b09c072a4cf30b0, test: test/call-log-cleanup.test.ts, os: ubuntu-latest, suite: true }
+          - { pr: '778', base: 1f6c74a5e72609d20c10057d1544cd7012ac7ae3, test: test/identity-home-url.test.ts, os: ubuntu-latest, suite: true }
+          - { pr: '788', base: add768cce4f616fab713aa633371ed7f5e652eba, test: test/token-command.test.ts, os: ubuntu-latest, suite: true }
+          - { pr: '788', base: add768cce4f616fab713aa633371ed7f5e652eba, test: test/token-command.test.ts, os: macos-latest, suite: false }
+          - { pr: '789', base: f23ccdfd2c63fe4941187894f579a6286901a8b1, test: test/agent-deny-tools.test.ts, os: ubuntu-latest, suite: true }
+    defaults:
+      run:
+        shell: bash
+        working-directory: host
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          path: four
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: anima-research/connectome-host
+          ref: ${{ matrix.base }}
+          persist-credentials: false
+          path: host
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22.12.0'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.3'
+      - run: git apply --index ../four/${{ matrix.pr }}.patch
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - run: npm run build:web:ci
+        if: matrix.suite
+      - name: The PR's own tests
+        run: bun test ${{ matrix.test }}
+      - name: The suite
+        if: ${{ matrix.suite && !cancelled() }}
+        run: bash scripts/test-on-tmpfs.sh
+      - name: The PR's own tests on the code before
+        if: ${{ matrix.suite && !cancelled() }}
+        run: |
+          if [ "${{ matrix.pr }}" = 789 ]; then
+            sed -i '/^    warnUnknownDeniedTools(recipe/d' src/index.ts
+            sed -i 's/denyTools: withHeartbeatNames(recipe.agent.denyTools ?? \[\])/denyTools: []/' src/index.ts
+          else
+            git checkout -q ${{ matrix.base }} -- src
+          fi
+          git diff --stat HEAD -- src
+          bun test ${{ matrix.test }} && echo "NOTHING FAILS" || echo "failed, as it should"
