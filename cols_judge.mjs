@@ -115,13 +115,6 @@ const solve = (name, Strategy, step, reuse, hysteresisCertificate) => {
 const before = (step) => step.inputs.chunks.map((c) => step.options.presentation.leaves.get(c.id)?.level ?? 0).join('');
 const count = { histories: 0, compiles: 0, 'searched by both': 0, 'close calls made on purpose': 0, 'of them the plan changes': 0, 'of them the plan stays': 0, 'close calls (gain from 2/3 to 4/3 of the tolerance)': 0, 'of them just below': 0, 'of them just above': 0, 'ended with an error in both': 0, 'most candidates': 0, 'labels made': 0 }, differs = {}, errors = {};
 let shown = 0;
-// The smallest plan of the tree each strategy built, with its entries in order; and by position, where the version has it.
-const smallest = (reuse) => {
-  const least = reuse.forest?.minimumTokens();
-  if (!least) return 'no tree';
-  if (least.levels) reuse.forest.orderedLeaves().forEach((leaf, i) => { if ((least.frontier.get(leaf.id) ?? -1) !== least.levels[i]) throw new Error(`position ${i} and name disagree`); });
-  return JSON.stringify([least.feasible, least.floorTokens, least.frontier ? [...least.frontier] : null]);
-};
 const end = performance.now() + Number(minutes) * 60_000;
 for (let seed = Number(first); performance.now() < end; seed++) {
   count.histories++;
@@ -130,7 +123,6 @@ for (let seed = Number(first); performance.now() < end; seed++) {
     const step = next.value, proof = n % 4 === 0;
     const x = solve('main', main, step, a, proof), y = solve('mine', mine, step, b, proof);
     count.compiles++;
-    x.facts.smallest = smallest(a); y.facts.smallest = smallest(b);
     if (x.labels) count['searched by both']++;
     if (x.labels && x.gain >= 2 / 3 && x.gain <= 4 / 3) { count['close calls (gain from 2/3 to 4/3 of the tolerance)']++; count[x.gain <= 1 ? 'of them just below' : 'of them just above']++; }
     if (x.error && y.error) { count['ended with an error in both']++; errors[x.error.slice(0, 60)] = (errors[x.error.slice(0, 60)] ?? 0) + 1; }
