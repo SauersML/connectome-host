@@ -8,14 +8,12 @@ export WIDTH=6 SEED=0 GROW=8000
 mkdir -p /tmp/s
 GROW=200 node --max-old-space-size=10000 open-cost.mjs make pos /tmp/s/one 350000 | tail -1
 GROW=200 bun open-cost.mjs live pos /tmp/s/one 3 | tail -1
-for way in cols pos; do
-  cp -r /tmp/s/one /tmp/s/mark-$way
-  echo "==== clean-ups, $way"
-  BUN_JSC_logGC=1 bun open-cost.mjs open mark-$way /tmp/s/mark-$way 8 2>&1 | grep -E "MARK|GC<|STEP request" | cut -c1-260
-done
-for way in cols pos; do
-  cp -r /tmp/s/one /tmp/s/prof-$way
-  echo "==== functions, $way"
-  bun --cpu-prof --cpu-prof-dir=/tmp/prof-$way open-cost.mjs open $way /tmp/s/prof-$way 8 > /tmp/prof.log
-  DETAIL='short proof' node parts.mjs /tmp/prof-$way/*.cpuprofile 8 1
+n=0
+for way in cols pos cols pos; do
+  n=$((n + 1))
+  cp -r /tmp/s/one /tmp/s/mark-$n
+  echo "==== marks, $way$n"
+  BUN_JSC_logGC=1 bun open-cost.mjs open mark-$way /tmp/s/mark-$n 8 > /tmp/marks-$n.log 2>&1
+  python3 marks.py /tmp/marks-$n.log
+  grep -E "STEP request [0-9]+ \|" /tmp/marks-$n.log | cut -c1-60
 done
