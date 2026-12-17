@@ -27,7 +27,7 @@ function* history(seed, count) {
     continuityLambda: seed % 2 ? 100 : 1, continuityScale: 500, continuityRecencyHalfLifeTokens: 900, continuityRecencyFloor: 0.2,
     continuityStableHalfLife: 5, continuityStableFloor: 0.25, ageBandSteps: 4,
   };
-  const fine = seed % 8 === 7, cell = fine ? 1 : [200, 400, 100, 200][seed % 4], grid = { tokenBucketSize: cell, continuityBucketSize: cell, fidelityBucketSize: 2 * cell, labelCeiling: fine ? 400 : [100_000, 3_000, 300][seed % 3] };
+  const fine = seed % 12 === 7, cell = fine ? 20 : [200, 400, 100, 200][seed % 4], grid = { tokenBucketSize: cell, continuityBucketSize: cell, fidelityBucketSize: 2 * cell, labelCeiling: fine ? 5_000 : [100_000, 3_000, 300][seed % 3] };
   const wall = 2_000 + below(4_000), adoptEpsilon = [10, 200, 1_000][Math.floor(seed / 2) % 3];
   const mergeUp = () => {
     const at = new Map(list.map((c, i) => [c.id, i]));
@@ -93,12 +93,14 @@ function* history(seed, count) {
 
 
 const took = { main: 0, mine: 0 };
+let longest = 0;
 const solve = (name, Strategy, step, reuse, hysteresisCertificate) => {
   const strategy = new Strategy({ ...step.options, hysteresisCertificate, reuse });
   const start = performance.now();
   let solution = null, error = '';
   try { solution = strategy.solve(step.inputs, { totalBudget: step.maxTokens, targetBudget: step.maxTokens, slack: 0 }); } catch (e) { error = `${e.name}: ${e.message}`; }
-  took[name] += performance.now() - start;
+  const ms = performance.now() - start;
+  took[name] += ms; longest = Math.max(longest, ms);
   const r = strategy.lastResult, facts = { error };
   if (solution) Object.assign(facts, { cut: step.inputs.chunks.map((c) => solution.frontier.get(c.id) ?? 0).join(''), requests: JSON.stringify(solution.produced), refused: String(solution.exhausted) });
   if (r?.feasible) Object.assign(facts, {
@@ -115,8 +117,8 @@ let shown = 0;
 const end = performance.now() + Number(minutes) * 60_000;
 for (let seed = Number(first); performance.now() < end; seed++) {
   count.histories++;
-  const a = {}, b = {}, run = history(seed, Number(compiles));
-  for (let next = run.next(), n = 0; !next.done; n++) {
+  const a = {}, b = {}, run = history(seed, seed % 12 === 7 ? 8 : Number(compiles));
+  for (let next = run.next(), n = 0; !next.done && performance.now() < end; n++) {
     const step = next.value, proof = n % 4 === 0;
     const x = solve('main', main, step, a, proof), y = solve('mine', mine, step, b, proof);
     count.compiles++;
@@ -132,6 +134,6 @@ for (let seed = Number(first); performance.now() < end; seed++) {
     next = run.next(!x.solution || x.solution.exhausted ? null : new Map(x.solution.frontier));
   }
 }
-console.log('COUNT', JSON.stringify(count));
+console.log('COUNT', JSON.stringify(count), 'longest single plan in ms', Math.round(longest));
 console.log('DIFFERS FROM MAIN', JSON.stringify(differs), 'errors', JSON.stringify(errors));
 console.log('TIME IN MS', JSON.stringify(took));

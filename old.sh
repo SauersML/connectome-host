@@ -7,7 +7,7 @@ cp -r main cols; cp -r now nowcols
 (cd cols && git apply ../cols25.patch); (cd nowcols && git apply ../cols.patch)
 for way in main cols now nowcols; do (cd $way && npm ci > npm.log 2>&1 || { grep error npm.log | head -30; exit 1; }); done
 (cd cols && cp -r ../main/src main-src && cp ../cols_judge.mjs ../mutate_cols.mjs .)
-for first in 1 1001 2001; do (cd cols && bun cols_judge.mjs $first 8 > /tmp/judge$first.log 2>&1 || echo "ended early" >> /tmp/judge$first.log) & done
+for first in 1 1001 2001; do (cd cols && timeout 660 bun cols_judge.mjs $first 9 > /tmp/judge$first.log 2>&1 || echo "ended early" >> /tmp/judge$first.log) & done
 wait
 for first in 1 1001 2001; do echo "==== histories from $first"; tail -40 /tmp/judge$first.log | cut -c1-900; done
 (cd cols && node --test --test-reporter=spec dist/test/adaptive/*.test.js > all.log 2>&1 || true; grep '^✖\|^ℹ\|rror\|labels alike\|most labels' all.log | head -40)
