@@ -11,7 +11,7 @@ const load = (file) => import(pathToFileURL(resolve(tree, typeof Bun !== 'undefi
 const [{ Picker }, { KvUnifiedStrategy }, { SummaryTree }, { renderLayout }] =
   await Promise.all(['picker', 'strategies/kv-unified', 'summary-tree', 'render-offsets'].map(load));
 
-let state = 20261215;
+let state = 20261215 + 7919 * Number(process.env.SEED ?? 0);
 const random = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32);
 const normal = () => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
 const MIXED = process.env.SHAPE === '2', LONG = MIXED || process.env.SHAPE === '1', AGE = Number(process.env.AGE ?? 0), GAPS = Number(process.env.GAPS ?? 2), WARM = Number(process.env.WARM ?? 0);
@@ -23,7 +23,7 @@ let turn = [];
 const next = (n) => {
   if (!turn.length) {
     turn.push([sized(100, 300), 1, false]);
-    for (let k = Math.floor(Math.log(1 - random()) / Math.log(1 - 1 / 5)); k > 0; k--) turn.push([sized(40, 100), 0.2, true], [sized(350, 750), 0.2, false]);
+    for (let k = Math.floor(Math.log(1 - random()) / Math.log(1 - 1 / 5)); k > 0; k--) turn.push([sized(50, 100), 0.2, true], [sized(400, 800), 0.2, false]);
     turn.push([sized(1_000, 1_200), 1, false]);
     turn.reverse();
   }

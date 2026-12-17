@@ -1,4 +1,4 @@
-name: tmp the short proof's pass in a function of its own
+name: tmp final scoring from carried sums
 on:
   push: { branches: [tmp/tie-suite] }
 permissions: { contents: read }

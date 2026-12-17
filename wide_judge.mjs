@@ -102,6 +102,21 @@ function* history(seed, count) {
 
 
 
+// Every estimate from the sums the search carried, beside the walk through the same cut: a wrong one shows even where that cut wouldn't win.
+const estimates = { checked: 0, wrong: 0 };
+const { TerminalPolicyEvaluator } = await load(process.env.MINE ?? 'src', 'adaptive/kv-unified-terminal');
+const { estimate } = TerminalPolicyEvaluator.prototype;
+TerminalPolicyEvaluator.prototype.estimate = function (trace, tokens, carried) {
+  const told = estimate.call(this, trace, tokens, carried);
+  if (!carried) return told;
+  const walked = estimate.call(this, trace, tokens), apart = (a, b) => a.lower > b.upper || b.lower > a.upper;
+  estimates.checked++;
+  if (told.cacheChurn !== walked.cacheChurn || told.budgetPenalty !== walked.budgetPenalty || told.matchesPresentation !== walked.matchesPresentation ||
+    apart(told.fidelity, walked.fidelity) || apart(told.continuity, walked.continuity)) {
+    if (estimates.wrong++ < 3) console.log(`WRONG ESTIMATE: churn ${told.cacheChurn}, walked ${walked.cacheChurn}`);
+  }
+  return told;
+};
 const took = { main: 0, mine: 0 };
 let longest = 0;
 const solve = (name, Strategy, step, reuse, hysteresisCertificate) => {
@@ -145,7 +160,9 @@ for (let seed = Number(first); performance.now() < end; seed++) {
     count['labels made'] += x.labels;
     for (const p of new Set([...Object.keys(x.facts), ...Object.keys(y.facts)])) if (x.facts[p] !== y.facts[p]) {
       differs[p] = (differs[p] ?? 0) + 1;
-      if (shown++ < 6) console.log(`DIFFERENT, history ${seed}, compile ${n}, ${p}:\n  main ${String(x.facts[p]).slice(0, 300)}\n  mine ${String(y.facts[p]).slice(0, 300)}`);
+      const [u, v] = [x, y].map(({ facts }) => String(facts[p])); let at = 0;
+      while (at < u.length && u[at] === v[at]) at++;
+      if (shown++ < 6) console.log(`DIFFERENT, history ${seed}, compile ${n}, ${p}, from character ${at}:\n  main ${u.slice(Math.max(0, at - 30), at + 160)}\n  mine ${v.slice(Math.max(0, at - 30), at + 160)}`);
     }
     // The same step with the tolerance beside the gain main found: a change is only just worth it, or only just not.
     if (x.labels && x.gain > 0) for (const share of [[0.7, 0.999], [1.001, 1.3], [0.9, 1.1]][n % 3]) {
@@ -163,6 +180,8 @@ for (let seed = Number(first); performance.now() < end; seed++) {
   }
 }
 console.log('COUNT', JSON.stringify(count), 'longest single plan in ms', Math.round(longest));
+if (estimates.wrong) differs['estimates against the walk'] = estimates.wrong;
+console.log('ESTIMATES', JSON.stringify(estimates));
 console.log('SEARCHES WITH', JSON.stringify(kinds));
 console.log('DIFFERS FROM MAIN', JSON.stringify(differs), 'errors', JSON.stringify(errors));
 console.log('TIME IN MS', JSON.stringify(took));
