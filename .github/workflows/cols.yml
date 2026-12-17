@@ -1,4 +1,4 @@
-name: tmp the same search in columns
+name: tmp the same search in columns on 0.25.1
 on:
   push: { branches: [tmp/tie-suite] }
 permissions: { contents: read }
@@ -15,7 +15,7 @@ jobs:
       - run: npm i -g bun@1.4.3
       - run: |
           git clone -q https://github.com/anima-research/context-manager main
-          git -C main checkout -q 6fe34c3d2e126444f132f008fdaebb6a30ff3274
+          git -C main checkout -q bd96ae496b38ba4953c9ca8f9a044d2caafe6d93
           cp -r main cols
           (cd main && npm ci > /dev/null)
           (cd cols && git apply ../cols.patch && npm ci && cp -r ../main/src main-src && cp ../cols_judge.mjs .)

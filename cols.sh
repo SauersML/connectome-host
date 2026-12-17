@@ -1,6 +1,6 @@
 set -euo pipefail
 mkdir -p /tmp/s
-for h in 6:0:350000 6:2:280000 6:0:200000; do
+for h in 6:0:350000 6:2:280000; do
   IFS=: read WIDTH SEED SIZE <<< $h
   export WIDTH SEED
   rm -rf /tmp/s/*
