@@ -214,14 +214,14 @@ index 29a5e2f..c15a576 100644
  
    private static constraintsFor(
 diff --git a/test/adaptive/kv-unified-subtree.test.ts b/test/adaptive/kv-unified-subtree.test.ts
-index 07517de..e5f7108 100644
+index 07517de..fe14fbb 100644
 --- a/test/adaptive/kv-unified-subtree.test.ts
 +++ b/test/adaptive/kv-unified-subtree.test.ts
 @@ -84,6 +84,7 @@ test('the subtree engine matches the object engine exactly without a grid, warm
      assert.ok(reference.feasible && subtree.feasible);
      assert.ok(solver.lastSubtreeStats, 'the subtree engine ran');
      assert.deepEqual(subtree.selected.frontier, reference.selected.frontier, `selected run ${run}`);
-+    assert.deepEqual([...subtree.selected.levels!], forest.orderedLeaves().map((leaf) => subtree.selected.frontier.get(leaf.id)), `levels by position, run ${run}`);
++    assert.deepEqual(Array.from(subtree.selected.levels!), forest.orderedLeaves().map((leaf) => subtree.selected.frontier.get(leaf.id)), `levels by position, run ${run}`);
      assert.equal(subtree.selected.score, reference.selected.score);
      assert.equal(subtree.cacheFloor, reference.cacheFloor);
      assert.equal(subtree.continuityFloor, reference.continuityFloor);
