@@ -1,4 +1,4 @@
-name: tmp leaf terms once per compile
+name: tmp whole suite, and what a search reuses
 on:
   push: { branches: [tmp/tie-suite] }
 permissions: { contents: read }
@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: { part: [check, times, whole] }
+      matrix: { part: [suite, reuse] }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { persist-credentials: false }
