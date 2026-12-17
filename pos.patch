@@ -777,18 +777,40 @@ index 0000000..4b16d89
 +  assert.deepEqual(pool.take(), pruneLabels([...labels].reverse(), by));
 +});
 diff --git a/test/adaptive/kv-unified-subtree.test.ts b/test/adaptive/kv-unified-subtree.test.ts
-index 07517de..e39e255 100644
+index 07517de..2830adc 100644
 --- a/test/adaptive/kv-unified-subtree.test.ts
 +++ b/test/adaptive/kv-unified-subtree.test.ts
-@@ -84,6 +84,7 @@ test('the subtree engine matches the object engine exactly without a grid, warm
+@@ -61,7 +61,7 @@ function presentationFor(inputs: PickerInputs, random: () => number, coveredFrac
+ test('the subtree engine matches the object engine exactly without a grid, warm and cold', () => {
+   let state = 4242;
+   const random = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+-  let compared = 0;
++  let compared = 0, layouts = 0;
+   for (let run = 0; run < 90; run++) {
+     const { inputs } = randomForest(random, run);
+     const { layout, leaves } = presentationFor(inputs, random, run % 2 ? 1 : 0.5, run % 3);
+@@ -84,6 +84,12 @@ test('the subtree engine matches the object engine exactly without a grid, warm
      assert.ok(reference.feasible && subtree.feasible);
      assert.ok(solver.lastSubtreeStats, 'the subtree engine ran');
      assert.deepEqual(subtree.selected.frontier, reference.selected.frontier, `selected run ${run}`);
 +    assert.deepEqual(Array.from(subtree.selected.levels!), forest.orderedLeaves().map((leaf) => subtree.selected.frontier.get(leaf.id)), `levels by position, run ${run}`);
++    // The host records this layout as the accepted one instead of rendering the cut again.
++    if (subtree.cacheRelevant) {
++      assert.deepEqual(subtree.selected.layout, renderLayout(inputs, new SummaryTree(inputs), subtree.selected.frontier), `layout run ${run}`);
++      layouts++;
++    }
      assert.equal(subtree.selected.score, reference.selected.score);
      assert.equal(subtree.cacheFloor, reference.cacheFloor);
      assert.equal(subtree.continuityFloor, reference.continuityFloor);
-@@ -120,6 +121,35 @@ test('the subtree engine stays within the reported bound of the oracle on a grid
+@@ -92,6 +98,7 @@ test('the subtree engine matches the object engine exactly without a grid, warm
+     compared++;
+   }
+   assert.equal(compared, 90);
++  assert.equal(layouts, 75, 'the prefix is the same in five runs of six');
+ });
+ 
+ test('the subtree engine stays within the reported bound of the oracle on a grid', () => {
+@@ -120,6 +127,35 @@ test('the subtree engine stays within the reported bound of the oracle on a grid
    }
  });
  

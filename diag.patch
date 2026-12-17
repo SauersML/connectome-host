@@ -1,22 +1,8 @@
-diff --git a/changelog.d/kv-unified-label-rows.changed.md b/changelog.d/kv-unified-label-rows.changed.md
-new file mode 100644
-index 0000000..b2141c3
---- /dev/null
-+++ b/changelog.d/kv-unified-label-rows.changed.md
-@@ -0,0 +1,8 @@
-+- The kv-unified subtree search keeps the plans it composes as rows of
-+  numbers until it has pruned them, and makes objects only of the ones that
-+  are left. It chooses the same plans in less time. On made-up stores a plan
-+  that needs the search takes 2.3 s instead of 5.6 s at 200,000 messages, and
-+  6.7 s instead of 17.1 s at 350,000, where the highest memory of a request
-+  falls from 6.2 GB to 4.8 GB. Where little of the time is spent composing,
-+  it helps less: 2.2 s instead of 2.65 s on a store of 270,000 messages with
-+  merges waiting.
 diff --git a/src/adaptive/kv-unified-subtree.ts b/src/adaptive/kv-unified-subtree.ts
-index e520d6d..9aba7df 100644
+index 5feb144..1f30cc0 100644
 --- a/src/adaptive/kv-unified-subtree.ts
 +++ b/src/adaptive/kv-unified-subtree.ts
-@@ -73,7 +73,7 @@ type TraceNode =
+@@ -76,7 +76,7 @@ type TraceNode =
    | { readonly parent: TraceNode | null; readonly ids: readonly ChunkId[]; readonly level: number }
    | { readonly parent: TraceNode | null; readonly delta: TraceNode | null };
  
@@ -25,7 +11,7 @@ index e520d6d..9aba7df 100644
    readonly tokens: number;
    readonly extension: number;
    readonly continuity: number;
-@@ -90,7 +90,7 @@ interface Label {
+@@ -93,7 +93,7 @@ interface Label {
   * provider marker the subtree's units reached while the prefix was intact
   * (absolute offsets, as the receipt records them); `units` the receipt units
   * it matched. Both are meaningful only for an intact entry. */
@@ -34,7 +20,17 @@ index e520d6d..9aba7df 100644
    readonly tokens: number;
    readonly extension: number;
    readonly continuity: number;
-@@ -231,6 +231,9 @@ export class SubtreeMemoSolver {
+@@ -227,13 +227,18 @@ export class SubtreeMemoSolver {
+   /** Subtree structures for this forest, computed once per summary. */
+   private readonly structures = new Map<CanonicalSummary, readonly [number, number]>();
+   /** KVU_SUBTREE_DIAG=1: per-level counts of sets computed, their labels,
+-   * compositions and time, printed at the end of the solve. */
++   * compositions and time (a level's includes the levels below it), then the
++   * plans in play after each step of the top row with the time it took beside
++   * the sets. Printed at the end of the solve. */
+   private readonly diag = typeof process !== 'undefined' && !!process.env?.KVU_SUBTREE_DIAG
+     ? new Map<number, { solved: number; reused: number; labels: number; pairs: number; ms: number }>() : null;
+   private diagPairs = 0;
    lastStats: SubtreeSolveStats = { summariesSolved: 0, summariesReused: 0, peakTemporaryLabels: 0 };
    /** The most labels held at once while composing, before a prune. */
    private temporaries = 0;
@@ -44,7 +40,7 @@ index e520d6d..9aba7df 100644
  
    /** The counters as they stand, for a solve that ended early. */
    get stats(): SubtreeSolveStats {
-@@ -352,6 +355,10 @@ export class SubtreeMemoSolver {
+@@ -364,6 +369,10 @@ export class SubtreeMemoSolver {
      this.kBucket = Math.max(0, options.continuityBucketSize ?? 0);
      this.fBucket = Math.max(0, options.fidelityBucketSize ?? 0);
      this.ceiling = options.labelCeiling ?? 1_000_000;
@@ -55,7 +51,24 @@ index e520d6d..9aba7df 100644
      this.tail = tailUnits(inputs).map((unit) => ({
        kind: unit.kind, key: unit.key, tokens: unit.tokens,
        extension: unit.kind === 'raw' && presentation !== undefined && !presentation.leaves.has(unit.key),
-@@ -399,7 +406,7 @@ export class SubtreeMemoSolver {
+@@ -393,11 +402,15 @@ export class SubtreeMemoSolver {
+     if (this.inputs.headTokens > 0) labels = [this.emit(labels[0], 'head', 'head', this.inputs.headTokens, false)];
+ 
+     const roots = forest.roots;
++    const topRow: string[] = [];
+     for (let r = 0; r < roots.length;) {
+       const root = roots[r];
+       if (this.buffered && this.cacheRelevant) labels = labels.map((label) => this.flush(label, root.firstSequence));
+       if (root.kind === 'summary') {
+-        labels = this.combine(labels, forest.summary(root.id)!, undefined, roots[r + 1]?.firstSequence ?? Number.POSITIVE_INFINITY);
++        const summary = forest.summary(root.id)!;
++        const before = performance.now() - (this.diag?.get(summary.level)?.ms ?? 0);
++        labels = this.combine(labels, summary, undefined, roots[r + 1]?.firstSequence ?? Number.POSITIVE_INFINITY);
++        if (this.diag) topRow.push(`${labels.length}/${(performance.now() - (this.diag.get(summary.level)?.ms ?? 0) - before).toFixed(0)}`);
+         r++;
+         continue;
+       }
+@@ -411,7 +424,7 @@ export class SubtreeMemoSolver {
          if (!leaf.externallyAccounted) run.push(leaf.index);
          r++;
        }
@@ -64,7 +77,28 @@ index e520d6d..9aba7df 100644
      }
      options.onProgress?.({ phase: 'propagated', elapsedMs: performance.now() - this.started, states: this.states, labels: labels.length });
  
-@@ -487,17 +494,17 @@ export class SubtreeMemoSolver {
+@@ -441,17 +454,19 @@ export class SubtreeMemoSolver {
+     // Selective terminal evaluation as the packed engine does it: exact
+     // bounds decide the winner and the floors, and the rest is refined lazily.
+     const full = options.terminalEvaluation === 'full';
++    const scoring = performance.now();
+     const scored = full
+       ? new ExactKvUnifiedPolicySolver(this.inputs, forest).scorePreparedCandidates(
+           terminal.map((candidate) => evaluator.candidate(candidate.trace, candidate.tokens)), options, stats, this.cacheRelevant)
+       : scoreBoundedCandidates(
+           terminal.map((candidate) => evaluator.estimate(candidate.trace, candidate.tokens)), options, stats, this.cacheRelevant, evaluator.orderedLeafIds);
++    const scoredMs = performance.now() - scoring;
+     this.lastStats = this.stats;
+     this.dropDeparted();
+     if (this.diag) {
+       const rows = [...this.diag].sort((a, b) => a[0] - b[0]).map(([level, d]) =>
+         `L${level}: solved=${d.solved} reused=${d.reused} labels=${d.labels} pairs=${d.pairs} ms=${d.ms.toFixed(0)}`);
+-      console.error(`[kvu-subtree] roots=${forest.roots.length} final=${labels.length} total=${(performance.now() - this.started).toFixed(0)}ms\n  ${rows.join('\n  ')}`);
++      console.error(`[kvu-subtree] roots=${forest.roots.length} final=${labels.length} total=${(performance.now() - this.started).toFixed(0)}ms scoring=${scoredMs.toFixed(0)}ms\n  ${rows.join('\n  ')}\n  top row, plans/ms: ${topRow.join(' ')}`);
+     }
+     if (!scored.feasible) return scored;
+     options.onProgress?.({ phase: 'scored', elapsedMs: performance.now() - this.started, states: this.states, labels: terminal.length });
+@@ -499,17 +514,17 @@ export class SubtreeMemoSolver {
     * is any label under a restriction. */
    private combine(incoming: readonly Label[], summary: CanonicalSummary, active: ReadonlySet<number> | undefined, flushLimit: number): Label[] {
      this.expanded += incoming.length;
@@ -87,7 +121,7 @@ index e520d6d..9aba7df 100644
        }
        // The product of the incoming labels and the deltas is pruned as it
        // grows, not once at the end: two sets of ten thousand would otherwise
-@@ -505,15 +512,24 @@ export class SubtreeMemoSolver {
+@@ -517,15 +532,24 @@ export class SubtreeMemoSolver {
        // Pruning a part and going on gives the same set (a dominated label
        // stays dominated; a covered one stays covered by its representative),
        // and holds the temporaries to the ceiling plus one label's expansion.
@@ -120,7 +154,7 @@ index e520d6d..9aba7df 100644
    }
  
    private span(summary: CanonicalSummary): [number, number] {
-@@ -715,7 +731,7 @@ export class SubtreeMemoSolver {
+@@ -727,7 +751,7 @@ export class SubtreeMemoSolver {
        if (holes.length > 0) selected = this.processChildren(selected, summary, new Set(holes), flushLimit);
      }
      const expanded = this.processChildren([start], summary, active, flushLimit);
@@ -129,7 +163,7 @@ index e520d6d..9aba7df 100644
    }
  
    private processChildren(incoming: Label[], summary: CanonicalSummary, active: ReadonlySet<number> | undefined, flushLimit: number): Label[] {
-@@ -746,7 +762,7 @@ export class SubtreeMemoSolver {
+@@ -758,7 +782,7 @@ export class SubtreeMemoSolver {
          c++;
        }
        const rawAllowed = run.every((i) => this.leaves[i].allowedLevels.includes(0));
@@ -138,7 +172,7 @@ index e520d6d..9aba7df 100644
      }
      return expanded;
    }
-@@ -845,71 +861,270 @@ export class SubtreeMemoSolver {
+@@ -857,71 +881,270 @@ export class SubtreeMemoSolver {
  
    // ---- pruning (the DAG engines' grid, on labels measured from any origin) ----
  
@@ -465,7 +499,7 @@ index e520d6d..9aba7df 100644
    }
  }
  
-@@ -972,7 +1187,7 @@ function toDelta(label: Label, intactEntry: boolean, entryUnits = 0): Delta {
+@@ -984,7 +1207,7 @@ function toDelta(label: Label, intactEntry: boolean, entryUnits = 0): Delta {
    };
  }
  
