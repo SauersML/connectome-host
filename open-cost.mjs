@@ -38,6 +38,7 @@ const strategyOf = () => new AutobiographicalStrategy({
       cacheLambda: 1, cacheScale: 100_000, cacheReadPrice: 0.1, cacheWritePrice: 2,
       continuityLambda: 1, continuityScale: 100_000, continuityRecencyHalfLifeTokens: 100_000, continuityRecencyFloor: 0.2,
       continuityStableHalfLife: 16, continuityStableFloor: 0.25,
+      ...(process.env.REWRITE ? { rewriteLambda: Number(process.env.REWRITE) } : {}),
     },
     tokenBucketSize: 50_000, continuityBucketSize: 50_000, fidelityBucketSize: 100_000, labelCeiling: 100_000,
     adoptEpsilon: 3_000, treeifyNonContiguousSummaries: false, preserveGapBearingSummaries: false, hysteresisCertificate: !process.env.FORCE,
@@ -190,6 +191,16 @@ async function request(name) {
     print(`  chosen: ${show(r.selected)}\n  best of ${r.candidates.length}: ${best === r.selected ? 'the chosen one' : show(best)}`);
   }
   if (process.env.FACTS) facts(name, result, t, r);
+  globalThis.why = undefined;
+  if (process.env.FACTS && r?.feasible && r.selected.levels) {
+    const levels = r.selected.levels, parts = 10, view = [];
+    for (let p = 0; p < parts; p++) {
+      const seen = {};
+      for (let i = Math.floor(levels.length * p / parts); i < Math.floor(levels.length * (p + 1) / parts); i++) seen[levels[i]] = (seen[levels[i]] ?? 0) + 1;
+      view.push(seen);
+    }
+    print('VIEW ' + JSON.stringify({ request: name, oldestFirst: view }));
+  }
   if (globalThis.pricedNotes?.length) { for (const n of globalThis.pricedNotes) print('PRICED ' + JSON.stringify({ kept: Math.round(n.S), open: Math.round(n.S - n.bound), openWithoutPrice: Math.round(n.S - n.plain), held: n.held })); globalThis.pricedNotes = []; }
   sent.update(JSON.stringify(result.messages));
   const id = `r${process.pid}-${++requests}`;
