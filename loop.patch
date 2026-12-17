@@ -1,22 +1,208 @@
+diff --git a/changelog.d/kv-unified-label-rows.changed.md b/changelog.d/kv-unified-label-rows.changed.md
+new file mode 100644
+index 0000000..b2141c3
+--- /dev/null
++++ b/changelog.d/kv-unified-label-rows.changed.md
+@@ -0,0 +1,8 @@
++- The kv-unified subtree search keeps the plans it composes as rows of
++  numbers until it has pruned them, and makes objects only of the ones that
++  are left. It chooses the same plans in less time. On made-up stores a plan
++  that needs the search takes 2.3 s instead of 5.6 s at 200,000 messages, and
++  6.7 s instead of 17.1 s at 350,000, where the highest memory of a request
++  falls from 6.2 GB to 4.8 GB. Where little of the time is spent composing,
++  it helps less: 2.2 s instead of 2.65 s on a store of 270,000 messages with
++  merges waiting.
+diff --git a/changelog.d/kv-unified-positions.changed.md b/changelog.d/kv-unified-positions.changed.md
+new file mode 100644
+index 0000000..9e46636
+--- /dev/null
++++ b/changelog.d/kv-unified-positions.changed.md
+@@ -0,0 +1,4 @@
++- A kv-unified plan is compared with the smallest one, and handed to the
++  picker, by leaf position. Three passes per solve looked every leaf up by
++  id. It chooses the same plans: on a made-up store of 270,000 messages a plan
++  takes 2.0 s instead of 2.6 s.
+diff --git a/src/adaptive/kv-unified-certificate.ts b/src/adaptive/kv-unified-certificate.ts
+index 04d23aa..f5327e3 100644
+--- a/src/adaptive/kv-unified-certificate.ts
++++ b/src/adaptive/kv-unified-certificate.ts
+@@ -389,6 +389,56 @@ function buildDag(
+   return { ownership: forest.ownership, leafObjects: leaves, nodes, roots, leafNode, summaryNode: fullNodes };
+ }
+ 
++/** One pass over the graph, children first: at a price of `slope` per token,
++ * the cheapest cover of every node goes into `costs`, its tokens into `tokens`.
++ * Returns the summed size of the terms, for the rounding allowance.
++ *
++ * Up to 32 of these are nearly all of a proof's work. Within the long function
++ * below, Bun kept throwing its optimized code away, and by chance a whole proof
++ * then ran about ten times slower. */
++function cheapestCovers(flat: FlatDag, nodeTokens: Float64Array, nodeFidelity: Float64Array, slope: number,
++  costs: Float64Array, tokens: Float64Array): number {
++  let magnitude = 1;
++  const { leafIndex: leafAt, selectedStart, selectedChildren, childStart, children, canExpand } = flat;
++  for (let i = 0; i < flat.length; i++) {
++    const ownTokens = nodeTokens[i];
++    const ownFidelity = nodeFidelity[i];
++    if (leafAt[i] >= 0) {
++      // A leaf node has no children and cannot expand: the same arithmetic
++      // as below with both child sums empty and `expanded` infinite.
++      if (Number.isFinite(ownTokens)) {
++        const selected = ownFidelity + slope * ownTokens;
++        costs[i] = selected;
++        tokens[i] = ownTokens;
++        magnitude += Math.abs(ownFidelity) + Math.abs(slope * ownTokens);
++      } else {
++        costs[i] = Infinity;
++        tokens[i] = 0;
++      }
++      continue;
++    }
++    let selected = Number.isFinite(ownTokens) ? ownFidelity + slope * ownTokens : Infinity;
++    let selectedTokens = ownTokens;
++    for (let k = selectedStart[i], end = selectedStart[i + 1]; k < end; k++) {
++      const child = selectedChildren[k];
++      selected += costs[child];
++      selectedTokens += tokens[child];
++    }
++    let expanded = canExpand[i] === 1 ? 0 : Infinity;
++    let expandedTokens = 0;
++    for (let k = childStart[i], end = childStart[i + 1]; k < end; k++) {
++      const child = children[k];
++      expanded += costs[child];
++      expandedTokens += tokens[child];
++    }
++    const select = selected < expanded;
++    costs[i] = select ? selected : expanded;
++    tokens[i] = select ? selectedTokens : expandedTokens;
++    if (Number.isFinite(selected)) magnitude += Math.abs(ownFidelity) + Math.abs(slope * ownTokens);
++  }
++  return magnitude;
++}
++
+ /** Try to prove that the existing hysteresis rule selects the carried cut.
+  *
+  * Convexity gives B(T) >= B(t) + B'(t)(T-t). A linear forest solve then gives
+@@ -666,44 +716,7 @@ export function certifyCarriedLayout(
+       ? -2 * policy.budgetUnderLambda * (low - tangentAt) / underScale ** 2
+       : tangentAt > high
+         ? 2 * policy.budgetOverLambda * (tangentAt - high) / overScale ** 2 : 0;
+-    let magnitude = 1;
+-    const leafAt = flat.leafIndex;
+-    for (let i = 0; i < nodeCount; i++) {
+-      const ownTokens = nodeTokens[i];
+-      const ownFidelity = nodeFidelity[i];
+-      if (leafAt[i] >= 0) {
+-        // A leaf node has no children and cannot expand: the same arithmetic
+-        // as below with both child sums empty and `expanded` infinite.
+-        if (Number.isFinite(ownTokens)) {
+-          const selected = ownFidelity + slope * ownTokens;
+-          costs[i] = selected;
+-          tokens[i] = ownTokens;
+-          magnitude += Math.abs(ownFidelity) + Math.abs(slope * ownTokens);
+-        } else {
+-          costs[i] = Infinity;
+-          tokens[i] = 0;
+-        }
+-        continue;
+-      }
+-      let selected = Number.isFinite(ownTokens) ? ownFidelity + slope * ownTokens : Infinity;
+-      let selectedTokens = ownTokens;
+-      for (let k = flat.selectedStart[i], end = flat.selectedStart[i + 1]; k < end; k++) {
+-        const child = flat.selectedChildren[k];
+-        selected += costs[child];
+-        selectedTokens += tokens[child];
+-      }
+-      let expanded = flat.canExpand[i] === 1 ? 0 : Infinity;
+-      let expandedTokens = 0;
+-      for (let k = flat.childStart[i], end = flat.childStart[i + 1]; k < end; k++) {
+-        const child = flat.children[k];
+-        expanded += costs[child];
+-        expandedTokens += tokens[child];
+-      }
+-      const select = selected < expanded;
+-      costs[i] = select ? selected : expanded;
+-      tokens[i] = select ? selectedTokens : expandedTokens;
+-      if (Number.isFinite(selected)) magnitude += Math.abs(ownFidelity) + Math.abs(slope * ownTokens);
+-    }
++    const magnitude = cheapestCovers(flat, nodeTokens, nodeFidelity, slope, costs, tokens);
+     const fixed = inputs.headTokens + inputs.tailTokens;
+     let linearCost = slope * fixed;
+     let linearTokens = fixed;
 diff --git a/src/adaptive/kv-unified-pareto.ts b/src/adaptive/kv-unified-pareto.ts
-index 617d90e..6a21abe 100644
+index 6d75bb3..1fbdce0 100644
 --- a/src/adaptive/kv-unified-pareto.ts
 +++ b/src/adaptive/kv-unified-pareto.ts
-@@ -167,6 +167,9 @@ export class ParetoKvUnifiedPolicySolver {
-       const started = performance.now();
-       const certified = certifyCarriedLayout(this.inputs, this.forest, options);
-       this.lastCertificateMs = performance.now() - started;
-+      if (typeof process !== 'undefined' && process.env?.KVU_SUBTREE_DIAG) {
-+        console.error(`[kvu-proof] ${certified ? `held, passes=${certified.certificate.passes}` : 'did not hold'} total=${this.lastCertificateMs.toFixed(0)}ms`);
-+      }
-       if (certified) return certified;
-     }
-     if (options.engine !== 'leaf') {
+@@ -173,7 +173,7 @@ export class ParetoKvUnifiedPolicySolver {
+         const feasibility = this.forest.minimumTokens(options.maxTokens);
+         if (!feasibility.feasible) return { feasible: false, feasibility };
+         const buffered = gapBearingOwnership || internalHoles;
+-        const bound = (error: ApproximationEnvelope) => this.approximationBound(options, normalizePolicy(options.policy), error);
++        const bound = (error: ApproximationEnvelope) => this.approximationBound(options, normalizePolicy(options.policy), error, built?.previous);
+         if (options.engine !== 'dag') {
+           const subtree = new SubtreeMemoSolver(this.inputs, this.forest, options, buffered, bound, feasibility, evaluator());
+           try {
+@@ -679,6 +679,8 @@ export class ParetoKvUnifiedPolicySolver {
+     options: ExactPolicySolveOptions,
+     policy: KvUnifiedWelfarePolicy,
+     approximation: ApproximationEnvelope,
++    /** The accepted entries by leaf position, where an evaluator has read them already. */
++    previous?: TerminalPolicyEvaluator['previous'],
+   ): number {
+     const tokenError = approximation.token;
+     const continuityError = approximation.continuity;
+@@ -699,17 +701,13 @@ export class ParetoKvUnifiedPolicySolver {
+     const cacheSlope = policy.rewriteLambda > 0
+       ? policy.rewriteLambda / policy.cacheScale
+       : (2 * policy.cacheLambda * maxCache) / (policy.cacheScale ** 2);
+-    const maxContinuity = this.leaves.reduce(
+-      (total, leaf) => {
+-        const previousLevel = options.presentation?.leaves.get(leaf.id)?.level ?? 0;
+-        const maxDistance = Math.max(
+-          1,
+-          ...leaf.availableLevels.map((level) => Math.abs(level - previousLevel)),
+-        );
+-        return total + leaf.rawTokens * maxDistance;
+-      },
+-      0,
+-    );
++    let maxContinuity = 0;
++    this.leaves.forEach((leaf, i) => {
++      const previousLevel = (previous ? previous[i] : options.presentation?.leaves.get(leaf.id))?.level ?? 0;
++      let maxDistance = 1;
++      for (const level of leaf.availableLevels) maxDistance = Math.max(maxDistance, Math.abs(level - previousLevel));
++      maxContinuity += leaf.rawTokens * maxDistance;
++    });
+     const continuitySlope =
+       (2 * policy.continuityLambda * maxContinuity) / (policy.continuityScale ** 2);
+     const rho =
+diff --git a/src/adaptive/kv-unified-selective.ts b/src/adaptive/kv-unified-selective.ts
+index f8646c6..a171bf1 100644
+--- a/src/adaptive/kv-unified-selective.ts
++++ b/src/adaptive/kv-unified-selective.ts
+@@ -98,13 +98,16 @@ export function scoreBoundedCandidates(source: readonly BoundedPolicyCandidate[]
+   const score = (index: number): ExactPolicyCandidate => {
+     if (scored[index]) return scored[index]!;
+     const c = refine(index);
+-    return scored[index] = {
++    const result: ExactPolicyCandidate = {
+       get frontier() { return c.frontier; }, get layout() { return c.layout; },
+       renderedTokens: c.renderedTokens, fidelityLoss: c.fidelityLoss, continuityLoss: c.continuityLoss,
+       cacheChurn: c.cacheChurn, budgetPenalty: c.budgetPenalty,
+       cacheExcess: Math.max(0, c.cacheChurn - cacheFloor), continuityExcess: Math.max(0, c.continuityLoss - continuityFloor),
+       score: policyScore(c.fidelityLoss, c.budgetPenalty, c.cacheChurn, c.continuityLoss, cacheFloor, continuityFloor, policy, multiplier),
+     };
++    // By position too, as the exact solver's candidates are: whoever takes the cut then needs no map by id.
++    Object.defineProperty(result, 'levels', { get: () => c.levels, enumerable: false });
++    return scored[index] = result;
+   };
+   let best: ExactPolicyCandidate | undefined;
+   let carried: ExactPolicyCandidate | undefined;
 diff --git a/src/adaptive/kv-unified-subtree.ts b/src/adaptive/kv-unified-subtree.ts
-index 5feb144..1f30cc0 100644
+index e520d6d..e8513b4 100644
 --- a/src/adaptive/kv-unified-subtree.ts
 +++ b/src/adaptive/kv-unified-subtree.ts
-@@ -76,7 +76,7 @@ type TraceNode =
+@@ -73,7 +73,7 @@ type TraceNode =
    | { readonly parent: TraceNode | null; readonly ids: readonly ChunkId[]; readonly level: number }
    | { readonly parent: TraceNode | null; readonly delta: TraceNode | null };
  
@@ -25,7 +211,7 @@ index 5feb144..1f30cc0 100644
    readonly tokens: number;
    readonly extension: number;
    readonly continuity: number;
-@@ -93,7 +93,7 @@ interface Label {
+@@ -90,7 +90,7 @@ interface Label {
   * provider marker the subtree's units reached while the prefix was intact
   * (absolute offsets, as the receipt records them); `units` the receipt units
   * it matched. Both are meaningful only for an intact entry. */
@@ -34,17 +220,7 @@ index 5feb144..1f30cc0 100644
    readonly tokens: number;
    readonly extension: number;
    readonly continuity: number;
-@@ -227,13 +227,18 @@ export class SubtreeMemoSolver {
-   /** Subtree structures for this forest, computed once per summary. */
-   private readonly structures = new Map<CanonicalSummary, readonly [number, number]>();
-   /** KVU_SUBTREE_DIAG=1: per-level counts of sets computed, their labels,
--   * compositions and time, printed at the end of the solve. */
-+   * compositions and time (a level's includes the levels below it), then the
-+   * plans in play after each step of the top row with the time it took beside
-+   * the sets. Printed at the end of the solve. */
-   private readonly diag = typeof process !== 'undefined' && !!process.env?.KVU_SUBTREE_DIAG
-     ? new Map<number, { solved: number; reused: number; labels: number; pairs: number; ms: number }>() : null;
-   private diagPairs = 0;
+@@ -231,6 +231,9 @@ export class SubtreeMemoSolver {
    lastStats: SubtreeSolveStats = { summariesSolved: 0, summariesReused: 0, peakTemporaryLabels: 0 };
    /** The most labels held at once while composing, before a prune. */
    private temporaries = 0;
@@ -54,7 +230,7 @@ index 5feb144..1f30cc0 100644
  
    /** The counters as they stand, for a solve that ended early. */
    get stats(): SubtreeSolveStats {
-@@ -364,6 +369,10 @@ export class SubtreeMemoSolver {
+@@ -352,6 +355,10 @@ export class SubtreeMemoSolver {
      this.kBucket = Math.max(0, options.continuityBucketSize ?? 0);
      this.fBucket = Math.max(0, options.fidelityBucketSize ?? 0);
      this.ceiling = options.labelCeiling ?? 1_000_000;
@@ -65,24 +241,7 @@ index 5feb144..1f30cc0 100644
      this.tail = tailUnits(inputs).map((unit) => ({
        kind: unit.kind, key: unit.key, tokens: unit.tokens,
        extension: unit.kind === 'raw' && presentation !== undefined && !presentation.leaves.has(unit.key),
-@@ -393,11 +402,15 @@ export class SubtreeMemoSolver {
-     if (this.inputs.headTokens > 0) labels = [this.emit(labels[0], 'head', 'head', this.inputs.headTokens, false)];
- 
-     const roots = forest.roots;
-+    const topRow: string[] = [];
-     for (let r = 0; r < roots.length;) {
-       const root = roots[r];
-       if (this.buffered && this.cacheRelevant) labels = labels.map((label) => this.flush(label, root.firstSequence));
-       if (root.kind === 'summary') {
--        labels = this.combine(labels, forest.summary(root.id)!, undefined, roots[r + 1]?.firstSequence ?? Number.POSITIVE_INFINITY);
-+        const summary = forest.summary(root.id)!;
-+        const before = performance.now() - (this.diag?.get(summary.level)?.ms ?? 0);
-+        labels = this.combine(labels, summary, undefined, roots[r + 1]?.firstSequence ?? Number.POSITIVE_INFINITY);
-+        if (this.diag) topRow.push(`${labels.length}/${(performance.now() - (this.diag.get(summary.level)?.ms ?? 0) - before).toFixed(0)}`);
-         r++;
-         continue;
-       }
-@@ -411,7 +424,7 @@ export class SubtreeMemoSolver {
+@@ -399,7 +406,7 @@ export class SubtreeMemoSolver {
          if (!leaf.externallyAccounted) run.push(leaf.index);
          r++;
        }
@@ -91,28 +250,16 @@ index 5feb144..1f30cc0 100644
      }
      options.onProgress?.({ phase: 'propagated', elapsedMs: performance.now() - this.started, states: this.states, labels: labels.length });
  
-@@ -441,17 +454,19 @@ export class SubtreeMemoSolver {
-     // Selective terminal evaluation as the packed engine does it: exact
-     // bounds decide the winner and the floors, and the rest is refined lazily.
-     const full = options.terminalEvaluation === 'full';
-+    const scoring = performance.now();
-     const scored = full
-       ? new ExactKvUnifiedPolicySolver(this.inputs, forest).scorePreparedCandidates(
-           terminal.map((candidate) => evaluator.candidate(candidate.trace, candidate.tokens)), options, stats, this.cacheRelevant)
-       : scoreBoundedCandidates(
-           terminal.map((candidate) => evaluator.estimate(candidate.trace, candidate.tokens)), options, stats, this.cacheRelevant, evaluator.orderedLeafIds);
-+    const scoredMs = performance.now() - scoring;
-     this.lastStats = this.stats;
-     this.dropDeparted();
-     if (this.diag) {
-       const rows = [...this.diag].sort((a, b) => a[0] - b[0]).map(([level, d]) =>
-         `L${level}: solved=${d.solved} reused=${d.reused} labels=${d.labels} pairs=${d.pairs} ms=${d.ms.toFixed(0)}`);
--      console.error(`[kvu-subtree] roots=${forest.roots.length} final=${labels.length} total=${(performance.now() - this.started).toFixed(0)}ms\n  ${rows.join('\n  ')}`);
-+      console.error(`[kvu-subtree] roots=${forest.roots.length} final=${labels.length} total=${(performance.now() - this.started).toFixed(0)}ms scoring=${scoredMs.toFixed(0)}ms\n  ${rows.join('\n  ')}\n  top row, plans/ms: ${topRow.join(' ')}`);
-     }
-     if (!scored.feasible) return scored;
-     options.onProgress?.({ phase: 'scored', elapsedMs: performance.now() - this.started, states: this.states, labels: terminal.length });
-@@ -499,17 +514,17 @@ export class SubtreeMemoSolver {
+@@ -413,7 +420,7 @@ export class SubtreeMemoSolver {
+     const roundoff = 32 * Number.EPSILON * this.leaves.length * Math.max(1, options.maxTokens);
+     if (!terminal.some((candidate) => {
+       if (Math.abs(candidate.tokens - feasibility.floorTokens) > roundoff) return false;
+-      return sameFrontier(evaluator.candidate(candidate.trace, candidate.tokens).frontier, feasibility.frontier);
++      return evaluator.hasLevels(candidate.trace, feasibility.levels);
+     })) {
+       const byLevel = new Map<number, ChunkId[]>();
+       for (const [id, level] of feasibility.frontier) {
+@@ -487,17 +494,17 @@ export class SubtreeMemoSolver {
     * is any label under a restriction. */
    private combine(incoming: readonly Label[], summary: CanonicalSummary, active: ReadonlySet<number> | undefined, flushLimit: number): Label[] {
      this.expanded += incoming.length;
@@ -135,7 +282,7 @@ index 5feb144..1f30cc0 100644
        }
        // The product of the incoming labels and the deltas is pruned as it
        // grows, not once at the end: two sets of ten thousand would otherwise
-@@ -517,15 +532,24 @@ export class SubtreeMemoSolver {
+@@ -505,15 +512,24 @@ export class SubtreeMemoSolver {
        // Pruning a part and going on gives the same set (a dominated label
        // stays dominated; a covered one stays covered by its representative),
        // and holds the temporaries to the ceiling plus one label's expansion.
@@ -168,7 +315,7 @@ index 5feb144..1f30cc0 100644
    }
  
    private span(summary: CanonicalSummary): [number, number] {
-@@ -727,7 +751,7 @@ export class SubtreeMemoSolver {
+@@ -715,7 +731,7 @@ export class SubtreeMemoSolver {
        if (holes.length > 0) selected = this.processChildren(selected, summary, new Set(holes), flushLimit);
      }
      const expanded = this.processChildren([start], summary, active, flushLimit);
@@ -177,7 +324,7 @@ index 5feb144..1f30cc0 100644
    }
  
    private processChildren(incoming: Label[], summary: CanonicalSummary, active: ReadonlySet<number> | undefined, flushLimit: number): Label[] {
-@@ -758,7 +782,7 @@ export class SubtreeMemoSolver {
+@@ -746,7 +762,7 @@ export class SubtreeMemoSolver {
          c++;
        }
        const rawAllowed = run.every((i) => this.leaves[i].allowedLevels.includes(0));
@@ -186,7 +333,7 @@ index 5feb144..1f30cc0 100644
      }
      return expanded;
    }
-@@ -857,71 +881,270 @@ export class SubtreeMemoSolver {
+@@ -845,71 +861,270 @@ export class SubtreeMemoSolver {
  
    // ---- pruning (the DAG engines' grid, on labels measured from any origin) ----
  
@@ -513,7 +660,7 @@ index 5feb144..1f30cc0 100644
    }
  }
  
-@@ -984,7 +1207,7 @@ function toDelta(label: Label, intactEntry: boolean, entryUnits = 0): Delta {
+@@ -972,7 +1187,7 @@ function toDelta(label: Label, intactEntry: boolean, entryUnits = 0): Delta {
    };
  }
  
@@ -522,6 +669,139 @@ index 5feb144..1f30cc0 100644
    let cache = label.cache;
    if (label.cache.intact) {
      cache = {
+@@ -1022,12 +1237,6 @@ function reconstructFrontier(trace: TraceNode | null): Map<ChunkId, number> {
+   return frontier;
+ }
+ 
+-function sameFrontier(a: ReadonlyMap<ChunkId, number>, b: ReadonlyMap<ChunkId, number>): boolean {
+-  if (a.size !== b.size) return false;
+-  for (const [id, level] of a) if (b.get(id) !== level) return false;
+-  return true;
+-}
+-
+ function dominates(a: Label, b: Label, cacheRelevant: boolean): boolean {
+   if (cacheRelevant && a.extension < b.extension) return false;
+   return (
+diff --git a/src/adaptive/kv-unified-terminal.ts b/src/adaptive/kv-unified-terminal.ts
+index dc24e8c..64e83ca 100644
+--- a/src/adaptive/kv-unified-terminal.ts
++++ b/src/adaptive/kv-unified-terminal.ts
+@@ -412,6 +412,14 @@ export class TerminalPolicyEvaluator {
+     });
+   }
+ 
++  /** Whether the cut puts every leaf, by position, at the level given for it. */
++  hasLevels(trace: FrontierTraceReference, levels: ArrayLike<number>): boolean {
++    this.fill(trace);
++    if (levels.length !== this.levels.length) return false;
++    for (let i = 0; i < levels.length; i++) if (this.levels[i] !== levels[i]) return false;
++    return true;
++  }
++
+   candidate(trace: FrontierTraceReference | FrontierLevels, renderedTokens: number): UnscoredCandidate {
+     this.evaluations++;
+     this.fill(trace);
+diff --git a/src/adaptive/kv-unified.ts b/src/adaptive/kv-unified.ts
+index 29a5e2f..c15a576 100644
+--- a/src/adaptive/kv-unified.ts
++++ b/src/adaptive/kv-unified.ts
+@@ -131,6 +131,8 @@ export type MinimumTokenResult =
+       readonly feasible: true;
+       readonly floorTokens: number;
+       readonly frontier: ReadonlyMap<ChunkId, number>;
++      /** The same cut by leaf position; -1 where the frontier has no entry. */
++      readonly levels: Int32Array;
+     }
+   | {
+       readonly feasible: false;
+@@ -1734,16 +1736,19 @@ export class CanonicalSummaryForest {
+       return leaf.externallyAccounted ? 0 : leaf.rawTokens;
+     };
+     const participantsOf = (summary: CanonicalSummary, activeIds: readonly ChunkId[]):
+-      { count: number; ids: () => ChunkId[] } => {
++      { count: number; ids: () => ChunkId[]; positions: () => Int32Array } => {
+       if (activeIds.length === summary.leafIds.length && summary.level < 31) {
+         const indices = this.leafIndicesOf(summary);
+         const bit = 1 << summary.level;
+         let count = 0;
+         for (let k = 0; k < indices.length; k++) if (allowed[indices[k]] & bit) count++;
+-        return { count, ids: () => summary.leafIds.filter((_, k) => (allowed[indices[k]] & bit) !== 0) };
++        return {
++          count, ids: () => summary.leafIds.filter((_, k) => (allowed[indices[k]] & bit) !== 0),
++          positions: () => count === indices.length ? indices : indices.filter((index) => (allowed[index] & bit) !== 0),
++        };
+       }
+       const ids = activeIds.filter((leafId) => this.leafOf(leafId)!.allowedLevels.includes(summary.level));
+-      return { count: ids.length, ids: () => ids };
++      return { count: ids.length, ids: () => ids, positions: () => Int32Array.from(ids, (leafId) => this.leafOf(leafId)!.index) };
+     };
+     const childrenCost = (summary: CanonicalSummary, activeIds: readonly ChunkId[]): number => {
+       let total = 0;
+@@ -1815,12 +1820,13 @@ export class CanonicalSummaryForest {
+       }
+       variableTokens += cost;
+     }
+-    const frontier = new Map<ChunkId, number>();
+-    const reconstructLeaf = (id: ChunkId): void => { frontier.set(id, 0); };
++    const levels = new Int32Array(leaves.length).fill(-1);
++    const reached: number[] = [];
++    const reach = (index: number, level: number): void => { levels[index] = level; reached.push(index); };
+     const reconstructChildren = (summary: CanonicalSummary, activeIds: readonly ChunkId[]): void => {
+       if (activeIds.length === summary.leafIds.length) {
+         for (const child of this.orderedChildren(summary)) {
+-          if (child.kind === 'leaf') reconstructLeaf(child.id);
++          if (child.kind === 'leaf') reach(child.index, 0);
+           else {
+             const childSummary = this.summaryMap.get(child.id)!;
+             if (childSummary.leafIds.length > 0) reconstructSummary(child.id, childSummary.leafIds);
+@@ -1831,7 +1837,7 @@ export class CanonicalSummaryForest {
+       const active = new Set(activeIds);
+       for (const child of this.orderedChildren(summary)) {
+         if (child.kind === 'leaf') {
+-          if (active.has(child.id)) reconstructLeaf(child.id);
++          if (active.has(child.id)) reach(child.index, 0);
+         } else {
+           const childSummary = this.summaryMap.get(child.id)!;
+           const childActive = childSummary.leafIds.filter((id) => active.has(id));
+@@ -1843,10 +1849,9 @@ export class CanonicalSummaryForest {
+       const summary = this.summaryMap.get(id)!;
+       if ((isFull(id, activeIds) ? selectedFull : selectedPartial).get(keyOf(id, activeIds))) {
+         const participants = participantsOf(summary, activeIds);
+-        const ids = participants.ids();
+-        for (const leafId of ids) frontier.set(leafId, summary.level);
++        for (const index of participants.positions()) reach(index, summary.level);
+         if (participants.count !== activeIds.length) {
+-          const participantSet = new Set(ids);
++          const participantSet = new Set(participants.ids());
+           reconstructChildren(summary, activeIds.filter((leafId) => !participantSet.has(leafId)));
+         }
+       } else {
+@@ -1854,19 +1859,22 @@ export class CanonicalSummaryForest {
+       }
+     };
+     for (const root of this.roots) {
+-      if (root.kind === 'leaf') reconstructLeaf(root.id);
++      if (root.kind === 'leaf') reach(this.leafOf(root.id)!.index, 0);
+       else reconstructSummary(root.id, this.summaryMap.get(root.id)!.leafIds);
+     }
++    // By id only where a caller asks for it, in the order the cut was read off.
++    let named: Map<ChunkId, number> | undefined;
++    const frontier = (): Map<ChunkId, number> => named ??= new Map(reached.map((index) => [leaves[index].id, levels[index]]));
+     const floorTokens = this.fixedTokens + variableTokens;
+     if (floorTokens > maxTokens) {
+       return {
+         feasible: false,
+         floorTokens,
+-        frontier,
++        frontier: frontier(),
+         certificate: this.certificate('over-budget', floorTokens, maxTokens),
+       };
+     }
+-    return { feasible: true, floorTokens, frontier };
++    return { feasible: true, floorTokens, levels, get frontier() { return frontier(); } };
+   }
+ 
+   private static constraintsFor(
 diff --git a/test/adaptive/kv-unified-label-pool.test.ts b/test/adaptive/kv-unified-label-pool.test.ts
 new file mode 100644
 index 0000000..4b16d89
@@ -603,3 +883,111 @@ index 0000000..4b16d89
 +  assert.equal(pool.prune(), true);
 +  assert.deepEqual(pool.take(), pruneLabels([...labels].reverse(), by));
 +});
+diff --git a/test/adaptive/kv-unified-subtree.test.ts b/test/adaptive/kv-unified-subtree.test.ts
+index 07517de..2830adc 100644
+--- a/test/adaptive/kv-unified-subtree.test.ts
++++ b/test/adaptive/kv-unified-subtree.test.ts
+@@ -61,7 +61,7 @@ function presentationFor(inputs: PickerInputs, random: () => number, coveredFrac
+ test('the subtree engine matches the object engine exactly without a grid, warm and cold', () => {
+   let state = 4242;
+   const random = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+-  let compared = 0;
++  let compared = 0, layouts = 0;
+   for (let run = 0; run < 90; run++) {
+     const { inputs } = randomForest(random, run);
+     const { layout, leaves } = presentationFor(inputs, random, run % 2 ? 1 : 0.5, run % 3);
+@@ -84,6 +84,12 @@ test('the subtree engine matches the object engine exactly without a grid, warm
+     assert.ok(reference.feasible && subtree.feasible);
+     assert.ok(solver.lastSubtreeStats, 'the subtree engine ran');
+     assert.deepEqual(subtree.selected.frontier, reference.selected.frontier, `selected run ${run}`);
++    assert.deepEqual(Array.from(subtree.selected.levels!), forest.orderedLeaves().map((leaf) => subtree.selected.frontier.get(leaf.id)), `levels by position, run ${run}`);
++    // The host records this layout as the accepted one instead of rendering the cut again.
++    if (subtree.cacheRelevant) {
++      assert.deepEqual(subtree.selected.layout, renderLayout(inputs, new SummaryTree(inputs), subtree.selected.frontier), `layout run ${run}`);
++      layouts++;
++    }
+     assert.equal(subtree.selected.score, reference.selected.score);
+     assert.equal(subtree.cacheFloor, reference.cacheFloor);
+     assert.equal(subtree.continuityFloor, reference.continuityFloor);
+@@ -92,6 +98,7 @@ test('the subtree engine matches the object engine exactly without a grid, warm
+     compared++;
+   }
+   assert.equal(compared, 90);
++  assert.equal(layouts, 75, 'the prefix is the same in five runs of six');
+ });
+ 
+ test('the subtree engine stays within the reported bound of the oracle on a grid', () => {
+@@ -120,6 +127,35 @@ test('the subtree engine stays within the reported bound of the oracle on a grid
+   }
+ });
+ 
++test('the reported bound takes each leaf at the level it was accepted at', () => {
++  let state = 777;
++  const random = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32);
++  let told = 0;
++  for (let run = 0; run < 60; run++) {
++    const { inputs } = randomForest(random, run);
++    const { leaves } = presentationFor(inputs, random, run % 2 ? 1 : 0.5, 1);
++    const forest = new CanonicalSummaryForest(inputs, FOREST_OPTIONS);
++    const floor = forest.minimumTokens();
++    assert.ok(floor.feasible);
++    // Only fidelity and continuity are priced, so the bound is short enough to write down. The grid is coarse,
++    // so that a cell holds more labels than it keeps and there is an error to bound.
++    const solved = new ParetoKvUnifiedPolicySolver(inputs, forest).solve({
++      maxTokens: floor.floorTokens + 1 + random() * 500, presentation: { currentSeq: 3, leaves }, engine: 'subtree',
++      tokenBucketSize: 5_000, continuityBucketSize: 5_000, fidelityBucketSize: 5_000, labelCeiling: 1_000_000,
++      policy: { continuityLambda: 50, continuityScale: 100, cacheLambda: 0, budgetUnderLambda: 0, budgetOverLambda: 0 },
++    });
++    assert.ok(solved.feasible);
++    const furthest = (leaf: ReturnType<typeof forest.orderedLeaves>[number]) =>
++      Math.max(1, ...leaf.availableLevels.map((level) => Math.abs(level - (leaves.get(leaf.id)?.level ?? 0))));
++    const most = forest.orderedLeaves().reduce((sum, leaf) => sum + leaf.rawTokens * furthest(leaf), 0);
++    const { approximationScoreErrorBound, approximationFidelityErrorBound, approximationContinuityErrorBound } = solved.propagation!;
++    const expected = approximationFidelityErrorBound + (2 * 50 * most) / 100 ** 2 * approximationContinuityErrorBound;
++    assert.ok(Math.abs(approximationScoreErrorBound - expected) <= 1e-9 * expected, `run ${run}: ${approximationScoreErrorBound} for ${expected}`);
++    if (approximationContinuityErrorBound > 0) told++;
++  }
++  assert.ok(told > 5, `runs with an error in continuity: ${told}`);
++});
++
+ test('the subtree engine reuses the deltas of unchanged summaries across compiles and matches a cold solve', () => {
+   // 32 leaves of 100 tokens in a chain to L3 octets, one band per doubling:
+   // after one append, every leaf older than 16 keeps its fidelity band and
+diff --git a/test/adaptive/kv-unified-terminal.test.ts b/test/adaptive/kv-unified-terminal.test.ts
+index 91e2233..9f3168a 100644
+--- a/test/adaptive/kv-unified-terminal.test.ts
++++ b/test/adaptive/kv-unified-terminal.test.ts
+@@ -57,6 +57,19 @@ test('prepared terminal metrics exactly match rendering and oracle sums across c
+     const evaluator = new TerminalPolicyEvaluator(inputs, forest, options);
+     const oracle = new ExactKvUnifiedPolicySolver(inputs, forest);
+     const enumeration = forest.enumerateExactCuts();
++    // The smallest cut is told from every other one by position as it is by id.
++    const floor = forest.minimumTokens();
++    assert.ok(floor.feasible);
++    const leaves = forest.orderedLeaves();
++    for (const { frontier } of enumeration.candidates) {
++      assert.equal(evaluator.hasLevels(traceFor(frontier), floor.levels),
++        leaves.every((leaf) => (frontier.get(leaf.id) ?? 0) === floor.frontier.get(leaf.id)), `smallest cut at ${run}`);
++    }
++    // A leaf the smallest cut has no entry for is not one at level 0.
++    const raw = new Int32Array(leaves.length);
++    assert.equal(evaluator.hasLevels(null, raw), true);
++    raw[run % raw.length] = -1;
++    assert.equal(evaluator.hasLevels(null, raw), false);
+     const candidates = enumeration.candidates.map((candidate) => {
+       const prepared = evaluator.candidate(traceFor(candidate.frontier), candidate.renderedTokens);
+       const exact = oracle.scoreCandidates([candidate], options, enumeration.stats);
+diff --git a/test/adaptive/kv-unified.test.ts b/test/adaptive/kv-unified.test.ts
+index ed2527b..88111f5 100644
+--- a/test/adaptive/kv-unified.test.ts
++++ b/test/adaptive/kv-unified.test.ts
+@@ -533,6 +533,9 @@ test('kv-unified minimum-token pass agrees with brute force on random small fore
+     } else {
+       assert.equal(result.feasible, true, `case ${caseIndex} should have a feasible assignment`);
+       assert.equal(result.floorTokens, bruteFloor, `case ${caseIndex} token floor`);
++      assert.ok(result.feasible);
++      assert.equal(accountFrontier(inputs, result.frontier).tokens, bruteFloor, `case ${caseIndex} cut of the token floor`);
++      assert.deepEqual([...result.levels], leaves.map((leaf) => result.frontier.get(leaf.id)), `case ${caseIndex} levels by position`);
+     }
+   }
+ });
