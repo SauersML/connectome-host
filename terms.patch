@@ -372,7 +372,7 @@ index a3a5661..b4714df 100644
  
 diff --git a/test/adaptive/kv-unified-leaf-terms.test.ts b/test/adaptive/kv-unified-leaf-terms.test.ts
 new file mode 100644
-index 0000000..c413a66
+index 0000000..0addeb3
 --- /dev/null
 +++ b/test/adaptive/kv-unified-leaf-terms.test.ts
 @@ -0,0 +1,138 @@
@@ -488,7 +488,7 @@ index 0000000..c413a66
 +  for (const [name, [inputs, changed]] of Object.entries(cases)) {
 +    const own = verdicts(inputs, changed);
 +    assert.notEqual(own, live, `premise: ${name} matters`);
-+    const holder = { shared: taken };
++    const holder: typeof leafTerms = { shared: taken };
 +    assert.equal(verdicts(inputs, { ...changed, leafTerms: holder }), own, `${name} after the first`);
 +    assert.equal(verdicts(before, { ...options, leafTerms: holder }), live, `the first after ${name}`);
 +  }
