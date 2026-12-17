@@ -743,7 +743,10 @@ while a clone installs from its tag's `bun.lock`. So:
     the child's last start saved, in the audit's environment. The audit can open
     a store under more than one agent name: the recipe's name or the default,
     and each session's own. On stderr, it prints a line for each store under
-    each such name. It prints a line too for a store that it doesn't open. It
+    each such name. It prints a line too for a store that it doesn't open. A line
+    with `has lost records` passes on what chronicle found missing in that
+    store. Chronicle says so to one open only, so keep the line: the next start
+    won't repeat it. The store works on, and the copy lacks the same records. It
     exits 0 when no store was refused and every store there was audited. A
     session can name a store in its data directory that isn't there yet. Such a
     store gets a line and no failure, since a start makes an empty one. The

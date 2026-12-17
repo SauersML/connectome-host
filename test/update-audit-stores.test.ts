@@ -44,6 +44,7 @@ const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.
 const REPAIR_HEADING = 'Crossed summaries: auditing and repairing a store';
 const REPAIR_SECTION = `docs/DEPLOYMENTS.md's "${REPAIR_HEADING}" in connectome-host ${VERSION}`;
 const REMEDY = `${REPAIR_SECTION} says what a store with crossed summaries needs.`;
+const LOSS = '3 records after the last sync are gone, which this store had promised were kept.';
 
 /** That agent-framework loads the host's copy of context-manager: the
  *  parity tests record agent-framework's ContextManager.open calls through a
@@ -364,6 +365,28 @@ describe('the store audit', () => {
     expect(got[0]!.lastSaid).toBe(said);
     const again = await audit([dir]);
     expect(again.lines).toEqual([`${stores[0]} (agents/agent): opens`]);
+  });
+
+  test("a loss that chronicle reports is said in its own words, and nothing is for a store that has none, was only cut off by a kill, or can't tell", async () => {
+    const { dir, stores } = await makeDataDir('data', [{ namespace: 'agents/agent', crossed: false }]);
+    const opens = `${stores[0]} (agents/agent): opens`;
+    const killed = { truncatedAt: 900, droppedBytes: 124, validRecords: 9, unregisteredStates: [], undecodableStateUpdates: 0 };
+    const recovery = spyOn(JsStore.prototype, 'recovery');
+    try {
+      for (const [report, lines] of [
+        [null, [opens]],
+        [killed, [opens]],
+        [{ ...killed, missing: null }, [opens]],
+        [{ ...killed, missing: LOSS }, [opens, `${stores[0]} has lost records: ${LOSS}`]],
+      ] as const) {
+        recovery.mockReturnValue(report as never);
+        const said = await audit([dir]);
+        expect(said.lines).toEqual([...lines]);
+        expect(said.status).toBe(0);
+      }
+    } finally {
+      recovery.mockRestore();
+    }
   });
 
   test("a load repair is said though the store then wouldn't close", async () => {
@@ -1451,6 +1474,20 @@ describe("a fleet child's audit, in a process of its own", () => {
     }
     return { parent, dirs };
   }
+
+  test('a loss that chronicle reports to the child\'s audit reaches its parent\'s', async () => {
+    const { parent, dirs } = await parentOf([{
+      name: 'loser',
+      extension: [
+        `import { JsStore } from ${JSON.stringify(Bun.resolveSync('@animalabs/chronicle', import.meta.dir))};`,
+        `JsStore.prototype.recovery = () => ({ missing: ${JSON.stringify(LOSS)} });`,
+        'export function register() {}',
+      ].join('\n'),
+    }]);
+    const { status, lines } = await audit([parent.dir]);
+    expect(status, lines.join('\n')).toBe(0);
+    expect(lines.filter((line) => line.includes(LOSS))).toEqual([`${dirs.loser!.stores[0]} has lost records: ${LOSS}`]);
+  });
 
   test("the audit reads the recipe that the start runs, with the resident's own settings in it", async () => {
     const receipt = join(root, 'own-receipt.json');
@@ -3055,6 +3092,25 @@ describe('a host on trial, before its commit', () => {
       expect(message).toEndWith("The message is in failures.log and among the update's audit lines.");
       expect((data as unknown as LoadRepairReport).dropped.map((drop) => drop.id)).toEqual(['L2-x']);
     }
+  }, 60_000);
+
+  test('losses that chronicle reports to the trial\'s audit are sent as one alert, and the trial commits', async () => {
+    const { dir, stores } = await makeDataDir('data', [1, 2, 3].map(() => ({ namespace: 'agents/agent', crossed: false })));
+    const sent: string[][] = [];
+    const framework = {
+      start: () => {}, stop: async () => {}, getModule: () => null, listMcplServers: () => [],
+      getHostModeStatus: () => ({ quiesced: false }),
+      notifyOps: (...alert: string[]) => { sent.push(alert); },
+    } as never;
+    const recovery = spyOn(JsStore.prototype, 'recovery').mockReturnValue({ missing: LOSS } as never);
+    try {
+      await startFramework(framework, { root: install, release: '0.11.0' }, { dataDir: dir, activeStore: stores[0]!, places: () => [dir] });
+    } finally {
+      recovery.mockRestore();
+    }
+    expect(readCurrent(install)).toBe('0.11.0');
+    expect(sent.map(([kind, agent]) => [kind, agent])).toEqual([['store-loss', 'host']]);
+    expect(sent[0]![2]!.split(/(?<=kept\.) /).sort()).toEqual(stores.slice(1).map((store) => `${store} has lost records: ${LOSS}`).sort());
   }, 60_000);
 
   test("a trial whose commit is refused after its audit has still sent the load repair the audit caused, since the release it goes back to may not report it", async () => {

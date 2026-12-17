@@ -16,7 +16,8 @@
  * An open is a load, so context-manager's load repair runs in the audit as at
  * a start, and writes what it repairs to the store. Each load repair that
  * dropped summaries holding text is said, since the start that opens the
- * store next finds nothing left to repair.
+ * store next finds nothing left to repair. So is a loss of records, which
+ * chronicle reports to one open only.
  */
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -24,7 +25,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   residentContextOptions, resolveTimeZone, subconsciousContextOptions, type ContextManagerOpenOptions, type ContextStrategy,
 } from '@animalabs/agent-framework';
-import { JsStore } from '@animalabs/chronicle';
+import { JsStore, type JsRecoveryReport } from '@animalabs/chronicle';
 import { ContextManager, StoreTopologyError } from '@animalabs/context-manager';
 import type { Membrane } from '@animalabs/membrane';
 import { resolveAgentName } from '../agent-name.js';
@@ -55,6 +56,8 @@ const FLEET_CHILD_OPTION = '--fleet-child';
 const WITHIN_OPTION = '--within';
 const FLEET_CHILD_FINISHED = '--fleet-child audit finished';
 const FLEET_CHILD_LOAD_REPAIR = '--fleet-child load repair';
+/** In the line of a store whose open found records missing that chronicle had promised to keep. */
+const LOST = ' has lost records: ';
 const FINISHED_LINE = new RegExp(`^${FLEET_CHILD_FINISHED}: ([01])$`);
 const USAGE = `Usage: ${AUDIT_STORES_FLAG} [${RECIPE_OPTION} <recipe>] <data directory>…, with one data directory ` +
   `when a recipe is given`;
@@ -188,6 +191,7 @@ export async function auditBeforeCommit(
 ): Promise<void> {
   const within = placesOnTrial(committed, places, "no other store than its active session's");
   const failures: string[] = [];
+  const losses: string[] = [];
   await auditStores([dataDir], (line, failed) => {
     if (failed && line.startsWith("Couldn't audit ") && line.endsWith(`: ${MODEL_CALLED}`)) {
       console.error(`[update] ${line}; the trial doesn't hold its commit for it`);
@@ -195,6 +199,7 @@ export async function auditBeforeCommit(
     }
     console.error(`[update] ${line}`);
     if (failed) failures.push(line);
+    if (line.includes(LOST)) losses.push(line);
   }, {
     skip: [activeStore], within, listIn: childrenFilePath(resolve(dataDir)), ...(extensions ? { extensions } : {}),
     onLoadRepair: (report, agent, store) => {
@@ -202,6 +207,8 @@ export async function auditBeforeCommit(
       notify(alert.kind, agent, alert.message, alert.data);
     },
   });
+  // One alert for all of them: the webhook holds back a second of its kind.
+  if (losses.length > 0) notify('store-loss', 'host', losses.join(' '));
   if (failures.length === 0) return;
   throw new StartRefusal(
     `This release couldn't open every store that it opens only after its commit. So it starts none of its ` +
@@ -246,6 +253,7 @@ interface Outcome {
   unaudited?: string;
   absent?: true;
   repairs?: LoadRepairReport[];
+  lost?: string;
 }
 
 export interface AuditOptions {
@@ -351,6 +359,7 @@ export async function auditStores(dataDirs: string[], say: Say, options: AuditOp
           } else {
             tell(`${store} (${here.namespace}): opens`);
           }
+          if (outcome.lost) tell(`${store}${LOST}${outcome.lost}`);
           for (const report of outcome.repairs ?? []) repaired(store, name, report);
         }
       }
@@ -510,8 +519,11 @@ async function auditStore(path: string, resident: Resident): Promise<Outcome> {
     return { refused: refusal(error) };
   }
   let outcome: Outcome = {};
+  let lost: string | undefined;
   const repairs: LoadRepairReport[] = [];
   try {
+    // One finished sentence. chronicle 0.8.1 has no `missing` yet.
+    lost = (store.recovery() as (JsRecoveryReport & { missing?: string }) | null)?.missing;
     outcome = await auditNamespace(store, resident, repairs);
   } finally {
     try {
@@ -523,7 +535,7 @@ async function auditStore(path: string, resident: Resident): Promise<Outcome> {
       else outcome = { unaudited: `it opened, and ${closing}` };
     }
   }
-  return repairs.length > 0 ? { ...outcome, repairs } : outcome;
+  return { ...outcome, repairs, lost };
 }
 
 function withClosing(line: string, closing: string): string {
