@@ -1,4 +1,4 @@
-name: tmp the same search in columns on 0.25.1
+name: tmp columns, wrong on purpose and a long run
 on:
   push: { branches: [tmp/tie-suite] }
 permissions: { contents: read }
@@ -15,19 +15,13 @@ jobs:
       - run: npm i -g bun@1.4.3
       - run: |
           git clone -q https://github.com/anima-research/context-manager main
-          git -C main checkout -q bd96ae496b38ba4953c9ca8f9a044d2caafe6d93
+          git -C main checkout -q 6fe34c3d2e126444f132f008fdaebb6a30ff3274
           cp -r main cols
           (cd main && npm ci > /dev/null)
           (cd cols && git apply ../cols.patch && npm ci && cp -r ../main/src main-src && cp ../cols_judge.mjs .)
-      - name: every number against main
+      - name: wrong on purpose
         if: always()
-        run: cd cols && bun cols_judge.mjs 1 5
-      - name: tests of the planner
-        if: always()
-        run: |
-          cd cols
-          node --test --test-reporter=spec dist/test/adaptive/*.test.js > all.log 2>&1 || true
-          grep '^✖\|^ℹ' all.log | head -40
-      - name: real size
+        run: cd cols && cp ../mutate_cols.mjs . && node mutate_cols.mjs 0.4
+      - name: ordinary requests
         if: always()
         run: bash cols.sh

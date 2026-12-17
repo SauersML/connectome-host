@@ -1,8 +1,8 @@
 diff --git a/src/adaptive/kv-unified-subtree.ts b/src/adaptive/kv-unified-subtree.ts
-index 5feb144..df68ef4 100644
+index e520d6d..361c0d8 100644
 --- a/src/adaptive/kv-unified-subtree.ts
 +++ b/src/adaptive/kv-unified-subtree.ts
-@@ -76,7 +76,7 @@ type TraceNode =
+@@ -73,7 +73,7 @@ type TraceNode =
    | { readonly parent: TraceNode | null; readonly ids: readonly ChunkId[]; readonly level: number }
    | { readonly parent: TraceNode | null; readonly delta: TraceNode | null };
  
@@ -11,7 +11,7 @@ index 5feb144..df68ef4 100644
    readonly tokens: number;
    readonly extension: number;
    readonly continuity: number;
-@@ -93,7 +93,7 @@ interface Label {
+@@ -90,7 +90,7 @@ interface Label {
   * provider marker the subtree's units reached while the prefix was intact
   * (absolute offsets, as the receipt records them); `units` the receipt units
   * it matched. Both are meaningful only for an intact entry. */
@@ -20,7 +20,7 @@ index 5feb144..df68ef4 100644
    readonly tokens: number;
    readonly extension: number;
    readonly continuity: number;
-@@ -234,6 +234,8 @@ export class SubtreeMemoSolver {
+@@ -231,6 +231,8 @@ export class SubtreeMemoSolver {
    lastStats: SubtreeSolveStats = { summariesSolved: 0, summariesReused: 0, peakTemporaryLabels: 0 };
    /** The most labels held at once while composing, before a prune. */
    private temporaries = 0;
@@ -29,7 +29,7 @@ index 5feb144..df68ef4 100644
  
    /** The counters as they stand, for a solve that ended early. */
    get stats(): SubtreeSolveStats {
-@@ -499,17 +501,17 @@ export class SubtreeMemoSolver {
+@@ -487,17 +489,17 @@ export class SubtreeMemoSolver {
     * is any label under a restriction. */
    private combine(incoming: readonly Label[], summary: CanonicalSummary, active: ReadonlySet<number> | undefined, flushLimit: number): Label[] {
      this.expanded += incoming.length;
@@ -52,7 +52,7 @@ index 5feb144..df68ef4 100644
        }
        // The product of the incoming labels and the deltas is pruned as it
        // grows, not once at the end: two sets of ten thousand would otherwise
-@@ -517,15 +519,24 @@ export class SubtreeMemoSolver {
+@@ -505,15 +507,24 @@ export class SubtreeMemoSolver {
        // Pruning a part and going on gives the same set (a dominated label
        // stays dominated; a covered one stays covered by its representative),
        // and holds the temporaries to the ceiling plus one label's expansion.
@@ -85,7 +85,7 @@ index 5feb144..df68ef4 100644
    }
  
    private span(summary: CanonicalSummary): [number, number] {
-@@ -864,15 +875,23 @@ export class SubtreeMemoSolver {
+@@ -852,15 +863,23 @@ export class SubtreeMemoSolver {
      // them, instead of every distinct value keeping its own survivor.
      const k = this.kBucket > 0 ? Math.floor(label.continuity / this.kBucket) : 'c*';
      const f = this.fBucket > 0 ? Math.floor(label.fidelity / this.fBucket) : 'f*';
@@ -112,7 +112,7 @@ index 5feb144..df68ef4 100644
    }
  
    private prune(labels: readonly Label[], maxTokens: number): Label[] {
-@@ -891,7 +910,7 @@ export class SubtreeMemoSolver {
+@@ -879,7 +898,7 @@ export class SubtreeMemoSolver {
      const signature = (label: Label): string => {
        let value = signatures.get(label);
        if (value === undefined) {
@@ -121,7 +121,7 @@ index 5feb144..df68ef4 100644
          signatures.set(label, value);
        }
        return value;
-@@ -914,6 +933,10 @@ export class SubtreeMemoSolver {
+@@ -902,6 +921,10 @@ export class SubtreeMemoSolver {
        this.dominated += pool.length - covered.length;
        for (const label of covered) result.push(label);
      }
@@ -132,7 +132,7 @@ index 5feb144..df68ef4 100644
      this.created += result.length;
      this.maximum = Math.max(this.maximum, result.length);
      this.peak = Math.max(this.peak, result.length);
-@@ -925,6 +948,211 @@ export class SubtreeMemoSolver {
+@@ -913,6 +936,211 @@ export class SubtreeMemoSolver {
    }
  }
  
@@ -344,7 +344,7 @@ index 5feb144..df68ef4 100644
  /** What a delta set reads from a summary besides its leaves and children:
   * level, recall cost, which leaves and children it owns. Leaf changes are
   * the span hash's; a summary object is immutable, so this is kept per
-@@ -984,7 +1212,7 @@ function toDelta(label: Label, intactEntry: boolean, entryUnits = 0): Delta {
+@@ -972,7 +1200,7 @@ function toDelta(label: Label, intactEntry: boolean, entryUnits = 0): Delta {
    };
  }
  
@@ -353,7 +353,7 @@ index 5feb144..df68ef4 100644
    let cache = label.cache;
    if (label.cache.intact) {
      cache = {
-@@ -1049,7 +1277,7 @@ function dominates(a: Label, b: Label, cacheRelevant: boolean): boolean {
+@@ -1037,7 +1265,7 @@ function dominates(a: Label, b: Label, cacheRelevant: boolean): boolean {
    );
  }
  
@@ -362,7 +362,7 @@ index 5feb144..df68ef4 100644
    let fidelity = pool[0];
    let continuity = pool[0];
    let tokens = pool[0];
-@@ -1075,7 +1303,7 @@ function bucketRepresentatives(pool: readonly Label[], cacheRelevant: boolean, o
+@@ -1063,7 +1291,7 @@ function bucketRepresentatives(pool: readonly Label[], cacheRelevant: boolean, o
   * then can only take with it labels that would have crossed too, and the
   * error it carries for them is never owed. The fewest-tokens
   * representative always qualifies, so every label is covered. */
