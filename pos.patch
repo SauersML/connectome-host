@@ -767,7 +767,7 @@ index 0000000..4b16d89
 +  assert.deepEqual(pool.take(), pruneLabels([...labels].reverse(), by));
 +});
 diff --git a/test/adaptive/kv-unified-subtree.test.ts b/test/adaptive/kv-unified-subtree.test.ts
-index 07517de..fe14fbb 100644
+index 07517de..e39e255 100644
 --- a/test/adaptive/kv-unified-subtree.test.ts
 +++ b/test/adaptive/kv-unified-subtree.test.ts
 @@ -84,6 +84,7 @@ test('the subtree engine matches the object engine exactly without a grid, warm
@@ -778,7 +778,7 @@ index 07517de..fe14fbb 100644
      assert.equal(subtree.selected.score, reference.selected.score);
      assert.equal(subtree.cacheFloor, reference.cacheFloor);
      assert.equal(subtree.continuityFloor, reference.continuityFloor);
-@@ -120,6 +121,34 @@ test('the subtree engine stays within the reported bound of the oracle on a grid
+@@ -120,6 +121,35 @@ test('the subtree engine stays within the reported bound of the oracle on a grid
    }
  });
  
@@ -792,10 +792,11 @@ index 07517de..fe14fbb 100644
 +    const forest = new CanonicalSummaryForest(inputs, FOREST_OPTIONS);
 +    const floor = forest.minimumTokens();
 +    assert.ok(floor.feasible);
-+    // Only fidelity and continuity are priced, so the bound is short enough to write down.
++    // Only fidelity and continuity are priced, so the bound is short enough to write down. The grid is coarse,
++    // so that a cell holds more labels than it keeps and there is an error to bound.
 +    const solved = new ParetoKvUnifiedPolicySolver(inputs, forest).solve({
 +      maxTokens: floor.floorTokens + 1 + random() * 500, presentation: { currentSeq: 3, leaves }, engine: 'subtree',
-+      tokenBucketSize: 50, continuityBucketSize: 30, fidelityBucketSize: 100, labelCeiling: 1_000_000,
++      tokenBucketSize: 5_000, continuityBucketSize: 5_000, fidelityBucketSize: 5_000, labelCeiling: 1_000_000,
 +      policy: { continuityLambda: 50, continuityScale: 100, cacheLambda: 0, budgetUnderLambda: 0, budgetOverLambda: 0 },
 +    });
 +    assert.ok(solved.feasible);
