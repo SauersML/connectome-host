@@ -1,0 +1,33 @@
+name: tmp the same search in columns
+on:
+  push: { branches: [tmp/tie-suite] }
+permissions: { contents: read }
+jobs:
+  cols:
+    name: the same search in columns
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: '22.12.0' }
+      - run: npm i -g bun@1.4.3
+      - run: |
+          git clone -q https://github.com/anima-research/context-manager main
+          git -C main checkout -q 6fe34c3d2e126444f132f008fdaebb6a30ff3274
+          cp -r main cols
+          (cd main && npm ci > /dev/null)
+          (cd cols && git apply ../cols.patch && npm ci && cp -r ../main/src main-src && cp ../cols_judge.mjs .)
+      - name: every number against main
+        if: always()
+        run: cd cols && bun cols_judge.mjs 1 5
+      - name: tests of the planner
+        if: always()
+        run: |
+          cd cols
+          node --test --test-reporter=spec dist/test/adaptive/*.test.js > all.log 2>&1 || true
+          grep '^✖\|^ℹ' all.log | head -40
+      - name: real size
+        if: always()
+        run: bash cols.sh

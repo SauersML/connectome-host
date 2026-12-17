@@ -3,6 +3,7 @@
 //   node|bun open-cost.mjs make  <tree> <store> <messages>      write the store: messages, summaries in sixes, chunk records
 //   node|bun open-cost.mjs live  <tree> <store> [requests]      a few requests, each accepted, so the store holds a presentation
 //   node|bun open-cost.mjs open  <tree> <store> [requests]      a restart: each step timed, with its store reads and its memory
+// FACTS=1 one line of numbers per request: time, plan, what is sent anew, size, loss.
 // PROFILE=<folder> writes a CPU profile per step (Node). DIAG=1 keeps the lines context-manager prints.
 import { createRequire } from 'node:module';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -161,6 +162,22 @@ async function sampled(name, run) {
   print(seen.functions.split('\n').slice(0, 45).join('\n'));
   return value;
 }
+// FACTS=1: one JSON line per request. What is sent anew is read off the finished requests (everything after the last message that is
+// the same as in the request before), not off the planner's own account.
+let sentBefore = [];
+const levelBefore = new Map();
+function facts(name, result, t, r) {
+  const now = result.messages.map((m) => JSON.stringify(m)), size = now.reduce((s, m) => s + m.length, 0);
+  let same = 0, kept = 0;
+  while (same < now.length && now[same] === sentBefore[same]) kept += now[same++].length;
+  const c = r?.feasible ? r.selected : null;
+  let moved = 0;
+  c?.leafIds?.forEach((id, i) => { const l = c.levels[i] ?? 0; if (levelBefore.has(id) && levelBefore.get(id) !== l) moved++; levelBefore.set(id, l); });
+  print('FACT ' + JSON.stringify({ request: name, ms: Math.round(rows.at(-1).ms), plan: Object.fromEntries(Object.entries(t).filter(([, v]) => typeof v === 'number').map(([k, v]) => [k, Math.round(v)])),
+    proved: !!r?.certificate, moved: c?.leafIds ? moved : null, tokens: c ? Math.round(c.renderedTokens) : null, share: c ? +(c.renderedTokens / WALL).toFixed(4) : null, letters: size, anew: size - kept,
+    loss: c ? Math.round(c.fidelityLoss) : null, budget: c ? Math.round(c.budgetPenalty) : null, score: c ? Math.round(c.score) : null }));
+  sentBefore = now;
+}
 async function request(name) {
   const result = await step(name, () => sampled(name, () => manager.compile({ maxTokens: WALL + SPARE, reserveForResponse: SPARE }, undefined, { kvUnifiedImmutablePrefixHash: 'prefix' })));
   const t = strategy._lastKvUnified?.lastTimings ?? {};
@@ -171,6 +188,7 @@ async function request(name) {
     const best = r.candidates.reduce((a, b) => (b.score < a.score ? b : a));
     print(`  chosen: ${show(r.selected)}\n  best of ${r.candidates.length}: ${best === r.selected ? 'the chosen one' : show(best)}`);
   }
+  if (process.env.FACTS) facts(name, result, t, r);
   sent.update(JSON.stringify(result.messages));
   const id = `r${process.pid}-${++requests}`;
   const markers = () => strategy.kvUnifiedPendingMarkerUnitIndices.map((_, ordinal) => ({ ordinal, prefixHash: `p${ordinal}`, estimatedOffset: 0 }));

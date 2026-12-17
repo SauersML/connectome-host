@@ -1,7 +1,25 @@
 diff --git a/src/adaptive/kv-unified-subtree.ts b/src/adaptive/kv-unified-subtree.ts
-index e520d6d..8a0f05a 100644
+index e520d6d..361c0d8 100644
 --- a/src/adaptive/kv-unified-subtree.ts
 +++ b/src/adaptive/kv-unified-subtree.ts
+@@ -73,7 +73,7 @@ type TraceNode =
+   | { readonly parent: TraceNode | null; readonly ids: readonly ChunkId[]; readonly level: number }
+   | { readonly parent: TraceNode | null; readonly delta: TraceNode | null };
+ 
+-interface Label {
++export interface Label {
+   readonly tokens: number;
+   readonly extension: number;
+   readonly continuity: number;
+@@ -90,7 +90,7 @@ interface Label {
+  * provider marker the subtree's units reached while the prefix was intact
+  * (absolute offsets, as the receipt records them); `units` the receipt units
+  * it matched. Both are meaningful only for an intact entry. */
+-interface Delta {
++export interface Delta {
+   readonly tokens: number;
+   readonly extension: number;
+   readonly continuity: number;
 @@ -231,6 +231,8 @@ export class SubtreeMemoSolver {
    lastStats: SubtreeSolveStats = { summariesSolved: 0, summariesReused: 0, peakTemporaryLabels: 0 };
    /** The most labels held at once while composing, before a prune. */
@@ -150,7 +168,7 @@ index e520d6d..8a0f05a 100644
 + * when the step is pruned, and only the ones that stay become objects. The
 + * representatives, their order and their envelopes are those of
 + * `bucketRepresentatives` and `coverApproximationPool`. */
-+class LabelPool {
++export class LabelPool {
 +  /** Labels taken in since the last clear, and those of them within the wall. */
 +  pushed = 0;
 +  stored = 0;
@@ -326,3 +344,92 @@ index e520d6d..8a0f05a 100644
  /** What a delta set reads from a summary besides its leaves and children:
   * level, recall cost, which leaves and children it owns. Leaf changes are
   * the span hash's; a summary object is immutable, so this is kept per
+@@ -972,7 +1200,7 @@ function toDelta(label: Label, intactEntry: boolean, entryUnits = 0): Delta {
+   };
+ }
+ 
+-function compose(label: Label, delta: Delta): Label {
++export function compose(label: Label, delta: Delta): Label {
+   let cache = label.cache;
+   if (label.cache.intact) {
+     cache = {
+@@ -1037,7 +1265,7 @@ function dominates(a: Label, b: Label, cacheRelevant: boolean): boolean {
+   );
+ }
+ 
+-function bucketRepresentatives(pool: readonly Label[], cacheRelevant: boolean, order: (a: Label, b: Label) => number): Label[] {
++export function bucketRepresentatives(pool: readonly Label[], cacheRelevant: boolean, order: (a: Label, b: Label) => number): Label[] {
+   let fidelity = pool[0];
+   let continuity = pool[0];
+   let tokens = pool[0];
+@@ -1063,7 +1291,7 @@ function bucketRepresentatives(pool: readonly Label[], cacheRelevant: boolean, o
+  * then can only take with it labels that would have crossed too, and the
+  * error it carries for them is never owed. The fewest-tokens
+  * representative always qualifies, so every label is covered. */
+-function coverApproximationPool(pool: readonly Label[], representatives: readonly Label[], cacheRelevant: boolean): Label[] {
++export function coverApproximationPool(pool: readonly Label[], representatives: readonly Label[], cacheRelevant: boolean): Label[] {
+   const envelopes = representatives.map((label) => ({ ...label.approximation }));
+   for (const source of pool) {
+     let chosen = 0;
+diff --git a/test/adaptive/kv-unified-label-pool.test.ts b/test/adaptive/kv-unified-label-pool.test.ts
+new file mode 100644
+index 0000000..088b85c
+--- /dev/null
++++ b/test/adaptive/kv-unified-label-pool.test.ts
+@@ -0,0 +1,56 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { LabelPool, bucketRepresentatives, compose, coverApproximationPool, type Delta, type Label } from '../../src/adaptive/kv-unified-subtree.js';
++
++function randomFrom(seed: number): () => number {
++  let state = (seed * 2654435761) >>> 0 || 1;
++  return () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32);
++}
++
++// The columns are only a faster way to write the pruning down: the labels
++// that stay, their order and their envelopes are the ones that come out when
++// every label is an object and goes into its grid cell one by one.
++test('a composition pruned in columns leaves the labels that pruning one by one leaves', () => {
++  let taken = 0, left = 0, ties = 0;
++  for (let seed = 1; seed <= 400; seed++) {
++    const random = randomFrom(seed), upTo = (n: number) => Math.floor(random() * n);
++    // Few different values make ties; fractions make sums that depend on their order.
++    const value = seed % 2 ? () => 10 * upTo(12) : () => random() * 120;
++    const envelope = () => ({ token: value(), continuity: value(), fidelity: value(), cache: value() });
++    const cacheRelevant = seed % 3 > 0, maxTokens = 60 + upTo(200), cell = 5 + upTo(60);
++    const incoming: Label[] = Array.from({ length: 1 + upTo(30) }, (_, i) => ({
++      tokens: value(), extension: value(), continuity: value(), fidelity: value(), pending: [], approximation: envelope(),
++      cache: { intact: false, matchedUnits: 0, cachedTokens: upTo(2), cachedUnits: upTo(2) }, trace: { parent: null, ids: [`in${upTo(8)}`], level: i % 2 },
++    }));
++    const deltas: Delta[] = Array.from({ length: 1 + upTo(30) }, () => ({
++      tokens: value(), extension: value(), continuity: value(), fidelity: value(), exitIntact: false, units: 0, marker: null, approximation: envelope(),
++      trace: { parent: null, ids: [`under${upTo(8)}`], level: 1 },
++    }));
++    const cacheKey = (label: Label) => `${label.cache.cachedUnits}:${label.cache.cachedTokens}`;
++    const signature = (label: Label) => JSON.stringify(label.trace);
++    const order = (a: Label, b: Label) => {
++      const byNumbers = a.fidelity - b.fidelity || a.continuity - b.continuity || a.tokens - b.tokens || (cacheRelevant ? b.extension - a.extension : 0);
++      if (!byNumbers && a !== b) ties++;
++      return byNumbers || signature(a).localeCompare(signature(b));
++    };
++
++    const all = [...incoming.filter((_, i) => i % 5 === 0), ...incoming.flatMap((label) => deltas.map((delta) => compose(label, delta)))];
++    const groups = new Map<string, Label[]>();
++    for (const label of all) {
++      if (label.tokens > maxTokens) continue;
++      const key = [cacheRelevant ? cacheKey(label) : '', Math.ceil(label.tokens / cell), Math.floor(label.continuity / cell), Math.floor(label.fidelity / (2 * cell))].join('/');
++      groups.set(key, [...(groups.get(key) ?? []), label]);
++    }
++    const expected = [...groups.values()].flatMap((group) => group.length === 1 ? group
++      : coverApproximationPool(group, bucketRepresentatives(group, cacheRelevant, order), cacheRelevant));
++
++    const pool = new LabelPool(maxTokens);
++    for (let i = 0; i < incoming.length; i += 5) pool.add(incoming[i]);
++    for (const label of incoming) pool.addAll(label, deltas);
++    assert.equal(pool.pushed, all.length);
++    assert.deepEqual(pool.representatives(cell, cell, 2 * cell, cacheRelevant, cacheKey, signature), expected, `pool ${seed}`);
++    taken += all.length; left += expected.length;
++  }
++  assert.ok(left < taken / 3, `most labels go: ${left} of ${taken} left`);
++  assert.ok(ties > 100, `labels alike in every number: ${ties}`);
++});
