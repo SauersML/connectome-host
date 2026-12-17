@@ -12,6 +12,16 @@ index 0000000..b2141c3
 +  falls from 6.2 GB to 4.8 GB. Where little of the time is spent composing,
 +  it helps less: 2.2 s instead of 2.65 s on a store of 270,000 messages with
 +  merges waiting.
+diff --git a/changelog.d/kv-unified-positions.changed.md b/changelog.d/kv-unified-positions.changed.md
+new file mode 100644
+index 0000000..9e46636
+--- /dev/null
++++ b/changelog.d/kv-unified-positions.changed.md
+@@ -0,0 +1,4 @@
++- A kv-unified plan is compared with the smallest one, and handed to the
++  picker, by leaf position. Three passes per solve looked every leaf up by
++  id. It chooses the same plans: on a made-up store of 270,000 messages a plan
++  takes 2.0 s instead of 2.6 s.
 diff --git a/src/adaptive/kv-unified-pareto.ts b/src/adaptive/kv-unified-pareto.ts
 index 6d75bb3..1fbdce0 100644
 --- a/src/adaptive/kv-unified-pareto.ts
