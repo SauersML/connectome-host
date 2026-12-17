@@ -150,6 +150,7 @@ async function step(name, run) {
   print(`STEP ${name} | ${Math.round(ms)} ms, cpu ${Math.round((used.user + used.system) / 1e3)} | peak ${peak} MB, kept: rss ${mb(m.rss)}, heap ${mb(m.heapUsed)}, arrays ${mb(m.arrayBuffers)} | store ${Math.round([...reads.values()].reduce((s, r) => s + r.ms, 0))} ms: ${list.join(', ') || '-'}`);
   return value;
 }
+if (process.env.PRICED_ALL) globalThis.PRICED_ALL = true;
 let strategy, manager, requests = 0, digest = '';
 const { createHash } = await import('node:crypto');
 const sent = createHash('sha256');
@@ -189,6 +190,7 @@ async function request(name) {
     print(`  chosen: ${show(r.selected)}\n  best of ${r.candidates.length}: ${best === r.selected ? 'the chosen one' : show(best)}`);
   }
   if (process.env.FACTS) facts(name, result, t, r);
+  if (globalThis.pricedNotes?.length) { for (const n of globalThis.pricedNotes) print('PRICED ' + JSON.stringify({ kept: Math.round(n.S), open: Math.round(n.S - n.bound), openWithoutPrice: Math.round(n.S - n.plain), held: n.held })); globalThis.pricedNotes = []; }
   sent.update(JSON.stringify(result.messages));
   const id = `r${process.pid}-${++requests}`;
   const markers = () => strategy.kvUnifiedPendingMarkerUnitIndices.map((_, ordinal) => ({ ordinal, prefixHash: `p${ordinal}`, estimatedOffset: 0 }));
