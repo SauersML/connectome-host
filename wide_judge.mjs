@@ -81,7 +81,7 @@ function* history(seed, count) {
     };
     const kinds = [gaps === 'preserveGapBearingSummaries' && 'summaries with gaps', gaps === 'treeifyNonContiguousSummaries' && 'summaries with gaps taken apart',
       list.some((c) => c.pinned && c.l1Id) && 'a message fixed raw inside a summary', leftover && 'tail tokens without a message', !whole && 'fractional token counts',
-      still && 'no new message', [...presentation?.leaves.values() ?? []].some((e) => e.repHash === 'an older text') && 'a text written anew under its id'].filter(Boolean);
+      still && 'no new message', [...head, ...tail].some((c) => presentation?.leaves.get(c.id)?.repHash === 'an older text') && 'a text in the head or tail written anew', [...presentation?.leaves.values() ?? []].some((e) => e.repHash === 'an older text') && 'a text written anew under its id'].filter(Boolean);
     const frontier = yield {
       inputs, events, kinds, maxTokens: random() < 0.1 ? wall * 0.8 : random() < 0.1 ? wall * 1.5 : wall,
       options: {
