@@ -529,6 +529,32 @@ test('send to a host with no turn work in flight sends at once', async () => {
   });
 });
 
+test('send while a failed turn waits to be sent again sends at once, and that failed turn\'s own send had ended with it', async () => {
+  const { root, data } = install();
+  const { path } = writeInstallCommand(root, '');
+  const host = spawn(process.execPath, [join(import.meta.dir, 'real-framework-headless-child.ts')], {
+    cwd: data, env: { ...process.env, DATA_DIR: data, FIXTURE_FIRST_CALL_FAILS: '1' }, stdio: 'ignore',
+  });
+  const ended = new Promise((done) => host.once('close', done));
+  try {
+    while (!existsSync(join(data, 'ipc.sock'))) {
+      if (host.exitCode !== null) throw new Error('the host ended before it listened');
+      await Bun.sleep(10);
+    }
+    const failed = await run(path, ['send', 'first'], root);
+    expect(failed.status).toBe(1);
+    expect(failed.err).toContain('connectome: resident\'s inference gave up: ');
+    expect(failed.err).toContain('connectome: the agent\'s turn ended without a reply.\n');
+    const next = await run(path, ['send', 'second'], root);
+    expect(next).toEqual({
+      status: 0, out: 'heard\n', err: 'connectome: wrote the line to the host\'s socket; what the agent says in reply prints here.\n',
+    });
+  } finally {
+    host.kill('SIGTERM');
+    await ended;
+  }
+}, 20_000);
+
 test('send to a host in a turn waits for its turn work to end, prints nothing of that turn, and then sends', async () => {
   const { root, data } = install();
   const { path } = writeInstallCommand(root, '');

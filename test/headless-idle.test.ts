@@ -137,9 +137,9 @@ async function idleAfterQuiet(hold: string): Promise<void> {
   }
 }
 
-async function exitAfterQuiet(hold: string): Promise<void> {
+async function exitAfterQuiet(hold: string, env: Record<string, string> = {}): Promise<void> {
   const released = ['turn', 'gated', 'script', 'queue', 'subagent-active', 'subagent-queued'].includes(hold);
-  const { dir, closed, output } = start('quiet-exit', hold, released ? { FIXTURE_HOLD_UNTIL_RELEASED: '1' } : {});
+  const { dir, closed, output } = start('quiet-exit', hold, { ...env, ...(released ? { FIXTURE_HOLD_UNTIL_RELEASED: '1' } : {}) });
   if (released) {
     await heldFor(dir, closed, CONFIRM_MS);
     expect(existsSync(join(dir, 'stopped'))).toBe(false);
@@ -493,10 +493,10 @@ test.concurrent('texts the replaced framework hadn\'t finished go to the new fra
   }
 }, 15_000);
 
-async function turnWorkAndIdle(hold: string): Promise<{ done: number; idle: number; dones: number; doneFirst: boolean; scoutStarts: number; turnWorkFrom: number; quietFrom: number }> {
+async function turnWorkAndIdle(hold: string, env: Record<string, string> = {}): Promise<{ done: number; idle: number; dones: number; doneFirst: boolean; scoutStarts: number; turnWorkFrom: number; quietFrom: number }> {
   const turnWork = ['turn', 'gated', 'parked', 'queue'].includes(hold);
   const released = turnWork || hold.startsWith('subagent') || hold === 'command' || hold === 'credential';
-  const { dir, child, closed } = start('quiet-idle', hold, released ? { FIXTURE_HOLD_UNTIL_RELEASED: '1' } : {});
+  const { dir, child, closed } = start('quiet-idle', hold, { ...env, ...(released ? { FIXTURE_HOLD_UNTIL_RELEASED: '1' } : {}) });
   try {
     const watching = await client(dir, closed);
     await watching.next('ready');
@@ -556,6 +556,19 @@ for (const [hold, what] of [
     expect(seen.dones).toBe(1);
   }, 15_000);
 }
+
+test.concurrent('a failed turn that only waits to be sent again holds neither turn-work-done nor idle, nor the exit under --exit-when-idle', async () => {
+  const seen = await turnWorkAndIdle('none', { FIXTURE_REARM_WAIT: '1' });
+  expect(seen.doneFirst).toBe(true);
+  expect(seen.dones).toBe(1);
+  await exitAfterQuiet('none', { FIXTURE_REARM_WAIT: '1' });
+}, 15_000);
+
+test.concurrent('a gated wake beside a failed turn that waits to be sent again still holds turn-work-done back until it has been over for 500 ms', async () => {
+  const seen = await turnWorkAndIdle('gated', { FIXTURE_REARM_WAIT: '1' });
+  expect(seen.done - seen.turnWorkFrom).toBeGreaterThanOrEqual(CONFIRM_MS);
+  expect(seen.dones).toBe(1);
+}, 15_000);
 
 test.concurrent('a background script left running holds neither turn-work-done nor idle, and turn-work-done comes first', async () => {
   const { dir, child, closed } = start('quiet-idle', 'script-until-released');

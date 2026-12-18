@@ -455,6 +455,12 @@ its tool calls cut off. A wake for the agent meanwhile starts its turn at once
 and, if that fails too, uses up a step; a message said to it starts the count
 again.
 
+While a turn only waits to be sent again, its agent counts as idle:
+`connectome send` sends at once, and an armed restart or update,
+`--exit-when-idle` and a parent's update don't wait for it. The wait is kept in
+memory only, so any stop or restart drops it: the message then stays unanswered
+until something else wakes the agent.
+
 Transient is what Membrane marks as worth another try: server, network, timeout
 and rate-limit errors. Some of these never get better by waiting and are sent
 again all the same: a request larger than a per-minute token limit (a 429), a
