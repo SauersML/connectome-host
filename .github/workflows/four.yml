@@ -4,6 +4,10 @@ on:
   push:
     branches: [tmp/four-1217]
 
+concurrency:
+  group: four-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -11,12 +15,12 @@ jobs:
   suite:
     name: "#${{ matrix.pr }} (${{ matrix.os }})"
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { pr: 'loss', base: 5c189a47e7c124b967145d6abe378f107f3d913a, test: test/update-audit-stores.test.ts, os: ubuntu-latest, suite: true }
+          - { pr: '793', base: 1e0df1dd66789f75491a10e45b7c869b9aa8e8e2, test: test/instructions-module.test.ts test/notices-module.test.ts test/small-modules-words.test.ts, os: ubuntu-latest, suite: false }
     defaults:
       run:
         shell: bash
@@ -48,14 +52,15 @@ jobs:
       - name: The suite
         if: ${{ matrix.suite && !cancelled() }}
         run: bash scripts/test-on-tmpfs.sh
-      - name: The PR's own tests on the code before
-        if: ${{ matrix.suite && !cancelled() }}
+      - name: The new tests on the code before, and without the guard
+        if: ${{ !cancelled() }}
         run: |
-          if [ "${{ matrix.pr }}" = 789 ]; then
-            sed -i '/^    warnUnknownDeniedTools(recipe/d' src/index.ts
-            sed -i 's/denyTools: withHeartbeatNames(recipe.agent.denyTools ?? \[\])/denyTools: []/' src/index.ts
-          else
-            git checkout -q ${{ matrix.base }} -- src
-          fi
+          M=src/modules/instructions-module.ts
+          T=test/instructions-module.test.ts
+          git show ${{ matrix.base }}:$M > $M
           git diff --stat HEAD -- src
-          bun test ${{ matrix.test }} && echo "NOTHING FAILS" || echo "failed, as it should"
+          bun test $T && echo "NOTHING FAILS" || echo "failed on the old code, as it should"
+          git show :$M > $M
+          sed -i 's/if (this.pending === pending) this.unavailable/this.unavailable/' $M
+          git diff --stat -- $M
+          bun test $T && echo "NOTHING FAILS" || echo "failed without the guard, as it should"
