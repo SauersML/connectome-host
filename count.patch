@@ -1,0 +1,1382 @@
+diff --git a/count.sh b/count.sh
+new file mode 100644
+index 0000000..ff3dc48
+--- /dev/null
++++ b/count.sh
+@@ -0,0 +1,12 @@
++set -uo pipefail
++mkdir -p "$OUT"
++export WIDTH=6 SEED=0
++for size in 200000 270000 350000; do
++  for eps in 3000 1000; do echo "$size $eps"; done
++done | xargs -P 2 -n 2 sh -c 'SHAPE=2 AGE=300 WARM=5 GAPS=6 GROW=4 SIZE=$0 EPS=$1 STEPS=1 MINUTES=3 timeout 240 bun shape.mjs "$PWD" 16 2> "$OUT/shape-$0-$1.txt" > /dev/null || echo "shape $0 $1 ended with an error"'
++python3 tally.py "$OUT"/shape-*.txt
++mkdir -p stores
++node --max-old-space-size=9000 open-cost.mjs make . stores/made 350000 2> /dev/null | tail -1
++bun open-cost.mjs live . stores/made 3 2> "$OUT/live-350000.txt" | grep TOTAL
++GROW=8000 timeout 300 bun open-cost.mjs open . stores/made 13 2> "$OUT/open-350000.txt" | grep TOTAL
++python3 tally.py "$OUT"/live-*.txt "$OUT"/open-*.txt
+diff --git a/open-cost.mjs b/open-cost.mjs
+new file mode 100644
+index 0000000..ff858a7
+--- /dev/null
++++ b/open-cost.mjs
+@@ -0,0 +1,236 @@
++// What does context-manager read, parse and build between the store's open and the first request, and what grows with age?
++// Everything is made up: the words, the sizes (round numbers), the tree of summaries. No model is called.
++//   node|bun open-cost.mjs make  <tree> <store> <messages>      write the store: messages, summaries in sixes, chunk records
++//   node|bun open-cost.mjs live  <tree> <store> [requests]      a few requests, each accepted, so the store holds a presentation
++//   node|bun open-cost.mjs open  <tree> <store> [requests]      a restart: each step timed, with its store reads and its memory
++// FACTS=1 one line of numbers per request: time, plan, what is sent anew, size, loss.
++// PROFILE=<folder> writes a CPU profile per step (Node). DIAG=1 keeps the lines context-manager prints.
++import { createRequire } from 'node:module';
++import { readFileSync, writeFileSync } from 'node:fs';
++import { join, resolve } from 'node:path';
++import { pathToFileURL } from 'node:url';
++
++const [mode, tree, path, amount = '3'] = process.argv.slice(2);
++const bun = typeof Bun !== 'undefined';
++const { JsStore } = createRequire(resolve(tree, 'package.json'))('@animalabs/chronicle');
++const { AutobiographicalStrategy, ContextManager } = await import(pathToFileURL(resolve(tree, bun ? 'src/index.ts' : 'dist/src/index.js')).href);
++const print = console.log.bind(console), said = [];
++const clock = process.env.CLOCK ? (await import('./clocks.mjs')).start(AutobiographicalStrategy, ContextManager) : null;
++for (const k of ['error', 'warn', 'info', 'log']) console[k] = (...a) => { said.push(a.map(String).join(' ')); if (process.env.DIAG) print('  |', said.at(-1).slice(0, 1500)); };
++
++const WIDTH = Number(process.env.WIDTH ?? 6);
++let state = 20261217 + Number(process.env.SEED ?? 0);
++const random = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32);
++const normal = () => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
++const sized = (median, mean) => median * Math.exp(Math.sqrt(2 * Math.log(mean / median)) * normal());
++const WORDS = 'the agent context cache prefix token memory chunk summary message query answer result tool alpha beta gamma delta river stone window lamp'.split(' ');
++// One long text of made-up words; every message is a piece of it from a random place.
++const LONG = (() => { const w = []; for (let n = 0; n < 400_000;) { const x = WORDS[Math.floor(random() * WORDS.length)]; w.push(x); n += x.length + 1; } return w.join(' '); })();
++const words = (tokens) => { const size = Math.max(4, Math.round(tokens * 4)), at = Math.floor(random() * (LONG.length - size)); return LONG.slice(at, at + size); };
++
++const WALL = 860_000, SPARE = 16_000, HEAD = 10_000, RECENT = 160_000, CHUNK = 3_000;
++const membrane = { complete: async () => { throw new Error('no model here'); } };
++const strategyOf = () => new AutobiographicalStrategy({
++  adaptiveResolution: true, hierarchical: true, autoTickOnNewMessage: false, compressionModel: 'made-up', summaryParticipant: 'Agent',
++  headWindowTokens: HEAD, recentWindowTokens: RECENT, targetChunkTokens: CHUNK, foldingStrategy: 'kv-unified',
++  kvUnified: {
++    policy: {
++      alpha: 0.7, budgetLowRatio: 0.6, budgetHighRatio: 0.85, budgetUnderLambda: 1_000, budgetOverLambda: 4_000,
++      cacheLambda: 1, cacheScale: 100_000, cacheReadPrice: 0.1, cacheWritePrice: 2,
++      continuityLambda: 1, continuityScale: 100_000, continuityRecencyHalfLifeTokens: 100_000, continuityRecencyFloor: 0.2,
++      continuityStableHalfLife: 16, continuityStableFloor: 0.25,
++      ...(process.env.REWRITE ? { rewriteLambda: Number(process.env.REWRITE) } : {}),
++    },
++    tokenBucketSize: 50_000, continuityBucketSize: 50_000, fidelityBucketSize: 100_000, labelCeiling: 100_000,
++    adoptEpsilon: 3_000, treeifyNonContiguousSummaries: false, preserveGapBearingSummaries: false, hysteresisCertificate: !process.env.FORCE,
++  },
++});
++const mb = (x) => Math.round(x / 2 ** 20);
++const status = (key) => Number(new RegExp(`${key}:\\s+(\\d+)`).exec(readFileSync('/proc/self/status', 'utf8'))[1]) * 1024;
++const resetPeak = () => { try { writeFileSync('/proc/self/clear_refs', '5'); } catch { /* the peak then counts from the start */ } };
++const gc = () => (bun ? Bun.gc(true) : globalThis.gc?.());
++
++if (mode === 'make') {
++  const wanted = Number(amount);
++  const first = strategyOf();
++  (await ContextManager.open({ path, namespace: 'agent', membrane, strategy: first })).close();
++  const store = JsStore.openOrCreate({ path });
++  // Turns: a question, some tool calls with their results, an answer. Older messages are shorter.
++  const tokens = [], isCall = [], ids = [];
++  let turn = [], call = 0, kindOfLast;
++  for (let n = 0; n < wanted || turn.length; n++) {
++    if (!turn.length && n === wanted - 1) turn.push(['asked', 300]);
++    else if (!turn.length) {
++      turn.push(['said', sized(100, 300)]);
++      for (let k = Math.floor(Math.log(1 - random()) / Math.log(1 - 1 / 5)); k > 0; k--) turn.push(['call', sized(50, 100)], ['result', sized(400, 800)]);
++      turn.push(['asked', sized(1_000, 1_200)]);
++    }
++    const [kind, size] = turn.pop();
++    // The turn was pushed newest first: a result pops before its call would, so the pair is turned round here.
++    const what = kind === 'result' ? 'call' : kind === 'call' ? 'result' : kind;
++    const t = Math.min(12_000, Math.max(8, Math.round((what === 'call' ? 60 : what === 'result' ? 500 : size) * (n < wanted * 0.75 ? 0.3 : 0.8) * (0.5 + random()))));
++    tokens[n] = t; isCall[n] = what === 'call' ? 1 : 0;
++    if (what === 'call') call = n;
++    kindOfLast = what;
++    const content = what === 'call' ? [{ type: 'tool_use', id: `t${n}`, name: 'look', input: { q: words(t) } }]
++      : what === 'result' ? [{ type: 'tool_result', toolUseId: `t${call}`, content: words(t) }] : [{ type: 'text', text: words(t) }];
++    ids[n] = String(store.appendToStateJsonWithIdentity('messages', { participant: what === 'said' || what === 'call' ? 'Agent' : 'user', timestamp: 1.7e12 + n * 60_000, content }, 'id', 'sequence').id);
++  }
++  if (kindOfLast !== 'asked') ids.push(String(store.appendToStateJsonWithIdentity('messages', { participant: 'user', timestamp: 1.7e12 + ids.length * 60_000, content: [{ type: 'text', text: words(300) }] }, 'id', 'sequence').id)), tokens.push(300), isCall.push(0);
++  const total = ids.length;
++  if (store.getStateItemJson('messages', total - 1).id !== ids[total - 1]) throw new Error('ids are read wrongly');
++  // Chunks close at 3,000 tokens and never between a call and its result; six summaries of a level make one of the next.
++  const levels = [], chunks = [];
++  let next = 0;
++  const mint = (level, sourceIds, sourceRange) => {
++    const text = `[@${next}] I remember ${words(Math.min(6_000, Math.max(200, 1_200 * Math.exp(0.57 * normal()))))}`;
++    const s = { id: `L${level}-${next++}`, level, content: text, tokens: Math.ceil(text.length / 4), sourceLevel: level - 1, sourceIds, sourceRange, created: 1.7e12,
++      responseContent: [{ type: 'text', text }], provenance: { stopReason: 'end_turn', requestHash: 'h'.repeat(64), model: 'made-up' } };
++    (levels[level] ??= []).push(s);
++    return s;
++  };
++  let at = 0;
++  for (let sum = 0; at < total && sum < HEAD; at++) sum += tokens[at];
++  let until = total;
++  for (let sum = 0; until > at && sum < RECENT; until--) sum += tokens[until - 1];
++  while (at < until) {
++    let size = 0;
++    for (let sum = 0; at + size < until && (sum < CHUNK || isCall[at + size - 1]); size++) sum += tokens[at + size];
++    if (at + size >= until) break;
++    const sourceIds = ids.slice(at, at + size);
++    chunks.push({ id: `c-${chunks.length}`, sourceIds, compressed: true, summaryId: mint(1, sourceIds, { first: sourceIds[0], last: sourceIds.at(-1) }).id });
++    at += size;
++  }
++  for (let level = 1; levels[level]?.length >= WIDTH; level++) {
++    const row = levels[level];
++    for (let k = 0; k + WIDTH <= row.length; k += WIDTH) {
++      const six = row.slice(k, k + WIDTH);
++      const parent = mint(level + 1, six.map((x) => x.id), { first: six[0].sourceRange.first, last: six[WIDTH - 1].sourceRange.last });
++      for (const x of six) x.parentId = x.mergedInto = parent.id;
++    }
++  }
++  // As a store holds them: in the order they were made, one record each.
++  const all = levels.flat().sort((a, b) => Number(a.id.split('-')[1]) - Number(b.id.split('-')[1]));
++  for (const s of all) store.appendToStateJson('agent/autobio:summaries', s);
++  for (const c of chunks) store.appendToStateJson('agent/autobio:chunks', c);
++  store.setStateJson('agent/autobio:counter', next);
++  store.close();
++  print(`MADE ${total} messages, ${Math.round(tokens.reduce((a, b) => a + b, 0) / 1e6)} million tokens, ${all.length} summaries by level ${levels.slice(1).map((l) => l.length).join('/')}, ${all.filter((s) => !s.parentId).length} without a parent, ${chunks.length} chunks`);
++  process.exit(0);
++}
++
++// ---- One run: open, then requests. ----
++const reads = new Map();
++for (const name of Object.getOwnPropertyNames(JsStore.prototype)) {
++  if (!/^(get|read|query|list|current|state|branch)/.test(name)) continue;
++  const real = JsStore.prototype[name];
++  if (typeof real !== 'function') continue;
++  JsStore.prototype[name] = function (...a) {
++    const start = performance.now();
++    try { return real.apply(this, a); } finally {
++      const key = `${name}(${typeof a[0] === 'string' ? a[0].replace('agent/', '') : ''})`, r = reads.get(key) ?? { n: 0, ms: 0 };
++      r.n++; r.ms += performance.now() - start;
++      reads.set(key, r);
++    }
++  };
++}
++let session;
++if (process.env.PROFILE) { const { Session } = await import('node:inspector'); session = new Session(); session.connect(); session.post('Profiler.enable'); }
++const rows = [];
++async function step(name, run) {
++  reads.clear(); gc(); resetPeak();
++  if (session) session.post('Profiler.start');
++  const cpu = process.cpuUsage(), start = performance.now();
++  const value = await run();
++  const ms = performance.now() - start, used = process.cpuUsage(cpu);
++  if (session) session.post('Profiler.stop', (error, answer) => { if (!error) writeFileSync(join(process.env.PROFILE, `${name.replace(/\W+/g, '-')}.cpuprofile`), JSON.stringify(answer.profile)); });
++  const peak = mb(status('VmHWM'));
++  const list = [...reads].filter(([, r]) => r.ms >= 1 || r.n >= 1_000).sort((a, b) => b[1].ms - a[1].ms).slice(0, 7).map(([k, r]) => `${k} ${r.n}x ${Math.round(r.ms)}`);
++  gc();
++  const m = process.memoryUsage();
++  rows.push({ name, ms: Math.round(ms) });
++  print(`STEP ${name} | ${Math.round(ms)} ms, cpu ${Math.round((used.user + used.system) / 1e3)} | peak ${peak} MB, kept: rss ${mb(m.rss)}, heap ${mb(m.heapUsed)}, arrays ${mb(m.arrayBuffers)} | store ${Math.round([...reads.values()].reduce((s, r) => s + r.ms, 0))} ms: ${list.join(', ') || '-'}`);
++  return value;
++}
++if (process.env.PRICED_ALL) globalThis.PRICED_ALL = true;
++let strategy, manager, requests = 0, digest = '';
++const { createHash } = await import('node:crypto');
++const sent = createHash('sha256');
++// JSC=1, Bun only: what the engine's own sampler sees of requests 4 and 5.
++async function sampled(name, run) {
++  if (!process.env.JSC || !/ [45]$/.test(name)) return run();
++  const { profile } = await import('bun:jsc');
++  let value;
++  const seen = await profile(async () => { value = await run(); }, 500);
++  print(seen.functions.split('\n').slice(0, 45).join('\n'));
++  return value;
++}
++// FACTS=1: one JSON line per request. What is sent anew is read off the finished requests (everything after the last message that is
++// the same as in the request before), not off the planner's own account.
++let sentBefore = [];
++const levelBefore = new Map();
++function facts(name, result, t, r) {
++  const now = result.messages.map(({ cacheBreakpoint, ...m }) => JSON.stringify(m)), size = now.reduce((s, m) => s + m.length, 0);
++  let same = 0, kept = 0;
++  while (same < now.length && now[same] === sentBefore[same]) kept += now[same++].length;
++  const c = r?.feasible ? r.selected : null;
++  let moved = 0;
++  for (const id of c?.leafIds ?? c?.frontier.keys() ?? []) { const l = c.frontier.get(id) ?? 0; if (levelBefore.has(id) && levelBefore.get(id) !== l) moved++; levelBefore.set(id, l); }
++  print('FACT ' + JSON.stringify({ request: name, ms: Math.round(rows.at(-1).ms), plan: Object.fromEntries(Object.entries(t).filter(([, v]) => typeof v === 'number').map(([k, v]) => [k, Math.round(v)])),
++    proved: !!r?.certificate, again: !!t.subtree?.ceilingFallback, ceiling: t.ceiling ?? null, search: t.subtree ?? null, why: globalThis.why ?? null, moved: c ? moved : null, tokens: c ? Math.round(c.renderedTokens) : null, share: c ? +(c.renderedTokens / WALL).toFixed(4) : null, letters: size, anew: size - kept,
++    loss: c ? Math.round(c.fidelityLoss) : null, budget: c ? Math.round(c.budgetPenalty) : null, score: c ? Math.round(c.score) : null }));
++  sentBefore = now;
++}
++async function request(name) {
++  clock?.begin();
++  const result = await step(name, () => sampled(name, () => manager.compile({ maxTokens: WALL + SPARE, reserveForResponse: SPARE }, undefined, { kvUnifiedImmutablePrefixHash: 'prefix' })));
++  const t = strategy._lastKvUnified?.lastTimings ?? {};
++  const r = strategy._lastKvUnified?.lastResult;
++  clock?.end(name, rows.at(-1).ms, (t.forestMs ?? 0) + (t.baseSolveMs ?? 0) + (t.demandMs ?? 0), Number(name.split(' ')[1]) <= 2);
++  print(`  plan ${Object.entries(t).filter(([, v]) => typeof v === 'number').map(([k, v]) => `${k} ${Math.round(v)}`).join(', ') || 'not seen'} | ${r?.certificate ? 'proved' : r?.feasible ? 'searched' : '-'}, cache ${r?.cacheRelevant ? 'counts' : 'does not count'} | ${result.messages.length} messages sent`);
++  if (process.env.SCORES && r?.feasible) {
++    const show = (c) => `score ${Math.round(c.score)} = fidelity ${Math.round(c.fidelityLoss)} + budget ${Math.round(c.budgetPenalty)} + rest ${Math.round(c.score - c.fidelityLoss - c.budgetPenalty)} (churn ${Math.round(c.cacheChurn)}, continuity ${Math.round(c.continuityLoss)}), ${Math.round(c.renderedTokens)} tokens`;
++    const best = r.candidates.reduce((a, b) => (b.score < a.score ? b : a));
++    print(`  chosen: ${show(r.selected)}\n  best of ${r.candidates.length}: ${best === r.selected ? 'the chosen one' : show(best)}`);
++  }
++  if (process.env.FACTS) facts(name, result, t, r);
++  globalThis.why = undefined;
++  if (process.env.FACTS && r?.feasible && r.selected.levels) {
++    const levels = r.selected.levels, parts = 10, view = [];
++    for (let p = 0; p < parts; p++) {
++      const seen = {};
++      for (let i = Math.floor(levels.length * p / parts); i < Math.floor(levels.length * (p + 1) / parts); i++) seen[levels[i]] = (seen[levels[i]] ?? 0) + 1;
++      view.push(seen);
++    }
++    print('VIEW ' + JSON.stringify({ request: name, oldestFirst: view }));
++  }
++  if (globalThis.pricedNotes?.length) { for (const n of globalThis.pricedNotes) print('PRICED ' + JSON.stringify({ kept: Math.round(n.S), open: Math.round(n.S - n.bound), openWithoutPrice: Math.round(n.S - n.plain), held: n.held })); globalThis.pricedNotes = []; }
++  sent.update(JSON.stringify(result.messages));
++  const id = `r${process.pid}-${++requests}`;
++  const markers = () => strategy.kvUnifiedPendingMarkerUnitIndices.map((_, ordinal) => ({ ordinal, prefixHash: `p${ordinal}`, estimatedOffset: 0 }));
++  await step(`${name} accepted`, async () => {
++    strategy.beginKvUnifiedSubmission({ submissionId: id, requestHash: id, layoutHash: id });
++    strategy.reportKvUnifiedAccepted({ submissionId: id, acceptedAt: 1.8e12, wireReceipt: { requestHash: id, markers: markers() } });
++  });
++}
++const store = await step('store opens', () => JsStore.openOrCreate({ path }));
++strategy = strategyOf();
++manager = await step('context manager opens', () => ContextManager.open({ store, namespace: 'agent', membrane, strategy }));
++await request('request 1');
++for (let k = 2; k <= Number(amount); k++) {
++  await step(`message ${k}`, async () => {
++    const id = manager.addMessage('user', [{ type: 'text', text: words(Number(process.env.GROW ?? 200)) }]);
++    manager.presentRows?.([id]);
++  });
++  await request(`request ${k}`);
++}
++digest = sent.digest('hex').slice(0, 12);
++if (clock) print(clock.table());
++for (const [what, rule] of [['request', /^request \d+$/], ['answer noted', /accepted$/], ['message added', /^message/]]) {
++  const list = rows.filter((x) => rule.test(x.name)).slice(2).map((x) => x.ms).sort((a, b) => a - b);
++  print(`STEPS ${what}: median ${list[list.length >> 1]} ms, most ${list.at(-1)} of ${list.length}`);
++}
++manager.close(); store.close();
++const upto = rows.findIndex((r) => r.name === 'request 1');
++print(`TOTAL ${mode} ${bun ? 'bun' : 'node'} | to the first request ${rows.slice(0, upto + 1).reduce((s, r) => s + r.ms, 0)} ms | sent ${digest} | lines printed by context-manager ${said.length}`);
++for (const line of new Set(said.map((l) => l.replace(/\d+/g, '#').slice(0, 160)))) if (/fail|refus|quarant|repair|drop|exceed|elide|warn/i.test(line)) print('  said:', line);
+diff --git a/shape.mjs b/shape.mjs
+new file mode 100644
+index 0000000..96174a5
+--- /dev/null
++++ b/shape.mjs
+@@ -0,0 +1,171 @@
++// A made-up history of messages and summaries; the planning step alone, timed.  bun shape.mjs <tree> [steps]
++import { spawn } from 'node:child_process';
++import { createHash } from 'node:crypto';
++import { readFileSync, writeFileSync } from 'node:fs';
++import { resolve } from 'node:path';
++import { pathToFileURL } from 'node:url';
++
++const [tree, compiles = '40'] = process.argv.slice(2);
++const num = (name, value) => Number(process.env[name] ?? value);
++const load = (file) => import(pathToFileURL(resolve(tree, typeof Bun !== 'undefined' ? `src/adaptive/${file}.ts` : `dist/src/adaptive/${file}.js`)).href);
++const [{ Picker }, { KvUnifiedStrategy }, { SummaryTree }, { renderLayout }] =
++  await Promise.all(['picker', 'strategies/kv-unified', 'summary-tree', 'render-offsets'].map(load));
++
++let state = 20261215 + 7919 * Number(process.env.SEED ?? 0);
++const random = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32);
++const normal = () => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
++const MIXED = process.env.SHAPE === '2', LONG = MIXED || process.env.SHAPE === '1', AGE = Number(process.env.AGE ?? 0), GAPS = Number(process.env.GAPS ?? 2), WARM = Number(process.env.WARM ?? 0);
++const WALL = 860_000, TAIL = LONG ? 160_000 : 300_000, HEAD = MIXED ? 30 : LONG ? 15 : 40;
++const failed = new Set(GAPS === 2 ? [900, 1_800] : Array.from({ length: GAPS }, (_, k) => Math.round((k + 0.5) * 2_350 / GAPS)));
++const chunks = [], summaries = new Map(), recall = new Map();
++const sized = (median, mean) => median * Math.exp(Math.sqrt(2 * Math.log(mean / median)) * normal());
++let turn = [];
++const next = (n) => {
++  if (!turn.length) {
++    turn.push([sized(100, 300), 1, false]);
++    for (let k = Math.floor(Math.log(1 - random()) / Math.log(1 - 1 / 5)); k > 0; k--) turn.push([sized(50, 100), 0.2, true], [sized(400, 800), 0.2, false]);
++    turn.push([sized(1_000, 1_200), 1, false]);
++    turn.reverse();
++  }
++  const [tokens, salience, call] = turn.pop();
++  return { rawTokens: Math.min(12_000, Math.max(8, Math.round(tokens * (n < 200_000 ? 0.3 : 0.8)))), salience, call };
++};
++const append = () => {
++  const n = chunks.length;
++  chunks.push({
++    id: `${(n * 2654435761 % 4294967296).toString(16).padStart(8, '0')}-4c1d-4e5f-9a7b-${String(n).padStart(12, '0')}`, sequence: n,
++    rawTokens: Math.min(12_000, Math.max(8, Math.round(180 * Math.exp(1.1 * normal())))), currentResolution: 0, lockedByAgent: false, pinned: false, ...(MIXED ? next(n) : {}),
++  });
++};
++let landed = [];
++const slots = [[], []];
++let covered = HEAD, pending = [];
++const put = (level, sources, first, last) => {
++  const slot = (slots[level] ??= []).length;
++  const id = `L${level}-${slot}`;
++  landed.push(level);
++  summaries.set(id, { id, level, content: '', tokens: 1_500, sourceLevel: level - 1, sourceIds: sources, sourceRange: { first, last }, created: 0 });
++  recall.set(id, MIXED ? Math.min(6_000, Math.max(200, Math.round(1_200 * Math.exp(0.6 * normal())))) : 900 + Math.floor(random() * 1_500));
++  slots[level].push(id);
++  if (level > 1) for (const source of sources) summaries.set(source, { ...summaries.get(source), parentId: id });
++};
++const merge = (now) => {
++  for (let level = 1; level < 7; level++) {
++    const above = (slots[level + 1] ??= []);
++    while (slots[level] && slots[level].length >= 6 * (above.length + 1)) {
++      const sources = slots[level].slice(6 * above.length, 6 * above.length + 6);
++      if (sources.includes(null) || (level === 1 && failed.has(above.length))) { above.push(null); continue; }
++      const place = `${level}:${above.length}`;
++      if (now >= 0 && !pending.some((p) => p.place === place)) pending.push({ place, due: now + 6 });
++      if (now >= 0 && pending.find((p) => p.place === place).due > now) break;
++      put(level + 1, sources, summaries.get(sources[0]).sourceRange.first, summaries.get(sources[5]).sourceRange.last);
++    }
++  }
++};
++const tailStart = () => { let at = chunks.length, sum = 0; while (at > HEAD && sum + chunks[at - 1].rawTokens <= TAIL) sum += chunks[--at].rawTokens; return at; };
++const compress = (now) => {
++  for (const until = tailStart(); ;) {
++    let size = MIXED ? 0 : 14 + Math.floor(random() * 10);
++    if (MIXED) for (let sum = 0; covered + size < until && (sum < 3_000 || size < 4 || chunks[covered + size - 1].call); size++) sum += chunks[covered + size].rawTokens;
++    if (MIXED && covered + size >= until) break;
++    if (covered + size > until) break;
++    const ids = chunks.slice(covered, covered + size).map((c) => c.id);
++    put(1, ids, ids[0], ids[size - 1]);
++    for (let k = covered; k < covered + size; k++) chunks[k].l1Id = slots[1].at(-1);
++    covered += size;
++  }
++  merge(now);
++};
++for (let n = 0; n < num('SIZE', 270_000); n++) append();
++compress(-1);
++for (let k = 0; k < (MIXED ? 0 : 25); k++) chunks[HEAD + Math.floor(random() * 260_000)].pinned = true;
++
++const policy = {
++  alpha: 0.7, budgetLowRatio: 0.6, budgetHighRatio: 0.85, budgetUnderLambda: 1_000, budgetOverLambda: 4_000,
++  cacheLambda: 1, cacheScale: 100_000, cacheReadPrice: 0.1, cacheWritePrice: 2,
++  continuityLambda: 1, continuityScale: 100_000, continuityRecencyHalfLifeTokens: 100_000, continuityRecencyFloor: 0.2,
++  continuityStableHalfLife: 16, continuityStableFloor: 0.25, ageBandSteps: 4,
++};
++const MEMORY = process.env.MEMORY, now = () => { const m = process.memoryUsage(), mb = (x) => Math.round(x / 2 ** 20); return { rss: mb(m.rss), heap: mb(m.heapUsed), arrays: mb(m.arrayBuffers) }; };
++const resetPeak = () => writeFileSync('/proc/self/clear_refs', '5'), peak = () => Math.round(/VmHWM:\s+(\d+)/.exec(readFileSync('/proc/self/status', 'utf8'))[1] / 1024);
++if (MEMORY) spawn('python3', [new URL('sample.py', import.meta.url).pathname, String(process.pid), MEMORY], { stdio: 'ignore' }).unref();
++const reuse = {}, beside = {}, differs = { cut: 0, requests: 0, score: 0 };
++let presentation, cache;
++const rows = [], digest = createHash('sha256'), plans = createHash('sha256'), tally = { S: 0, moved: 0, asked: 0, rewritten: 0, loss: 0, tokens: 0 };
++for (let n = 0; n < Number(compiles); n++) {
++  landed = [];
++  let memory;
++  if (n) { for (let k = LONG ? Math.min(40 * num('GROW', 1), Math.max(1, Math.round(num('GROW', 1) * 4 * Math.exp(0.9 * normal())))) : 3 + Math.floor(random() * 22); k > 0; k--) append(); compress(n); }
++  const at = tailStart(), sum = (from, to) => { let t = 0; for (let k = from; k < to; k++) t += chunks[k].rawTokens; return t; };
++  const inputs = {
++    chunks: chunks.map(({ call, ...c }, k) => ({ ...c, salience: k < HEAD || k >= at ? undefined : c.salience, pinned: c.pinned || k < HEAD || k >= at, currentResolution: presentation?.leaves.get(c.id)?.level ?? 0 })),
++    summaries: new Map(summaries), recallPairTokens: new Map(recall), headTokens: sum(0, HEAD), tailTokens: sum(at, chunks.length),
++    headChunkIds: new Set(chunks.slice(0, HEAD).map((c) => c.id)), tailChunkIds: new Set(chunks.slice(at).map((c) => c.id)),
++  };
++  const options = {
++    policy, adoptEpsilon: num('EPS', 3_000), tokenBucketSize: num('TB', 50_000), continuityBucketSize: num('CB', 50_000), fidelityBucketSize: num('FB', 100_000), labelCeiling: num('LC', 100_000),
++    treeifyNonContiguousSummaries: false, preserveGapBearingSummaries: false, hysteresisCertificate: true, requireExplicitPolicy: true,
++    continuityMultiplier: 1, reuse, latentDemand: { mergeThreshold: 6, fallbackRecallTokens: 2_000, maxCandidates: 16, mode: 'joint' },
++    ...(presentation ? { presentation } : {}), ...(cache ? { cache } : {}), currentImmutablePrefixHash: 'prefix',
++  };
++  const strategy = new KvUnifiedStrategy(options);
++  globalThis.whyFirst = globalThis.whyBound = undefined; globalThis.probes = []; globalThis.pricedNotes = []; globalThis.MODE = process.env.MODE ?? 'today'; globalThis.FIRST = process.env.FIRST === '1';
++  if (MEMORY) { globalThis.searches = []; globalThis.ties = { built: 0, characters: 0, inPrunes: 0, held: 0 }; memory = { landed: landed.filter((level) => level > 1), before: now(), from: Date.now() }; resetPeak(); }
++  const t0 = performance.now();
++  const result = new Picker(strategy).run(inputs, { totalBudget: WALL, targetBudget: WALL * 0.875, slack: 0.125 });
++  const t1 = performance.now();
++  if (MEMORY) { memory.to = Date.now(); memory.peak = peak(); memory.after = now(); memory.searches = globalThis.searches; memory.ties = { ...globalThis.ties }; memory.ceiling = strategy.lastTimings.ceiling; }
++  const currentSeq = (presentation?.currentSeq ?? AGE) + 1;
++  let made = null;
++  const summaryTree = () => made ??= (reuse.tree ? SummaryTree.derive(reuse.tree, inputs) : null) ?? new SummaryTree(inputs);
++  const ordered = reuse.forest.orderedLeaves(), leaves = new Map();
++  for (const chunk of inputs.chunks) {
++    const level = result.levelAt(chunk.sequence, chunk.id), leaf = ordered[chunk.sequence];
++    const repHash = leaf.repHashes[leaf.availableLevels.indexOf(level)], before = presentation?.leaves.get(chunk.id);
++    leaves.set(chunk.id, before && before.repHash === repHash && before.level === level ? before : { repHash, level, lastChangedSeq: n <= WARM ? currentSeq - AGE : currentSeq });
++  }
++  const last = strategy.lastResult;
++  const solved = last.feasible && last.cacheRelevant && result.levelsBySequence !== undefined && last.selected.levels === result.levelsBySequence ? last.selected.layout : null;
++  const layout = solved ?? renderLayout(inputs, summaryTree(), result.finalResolutions);
++  if (made) reuse.tree = made;
++  const t2 = performance.now();
++  const least = reuse.forest.minimumTokens().floorTokens;
++  const t3 = performance.now();
++  if (MEMORY) memory.wholePeak = peak();
++  const s = last.selected, t = strategy.lastTimings, why = last.certificate ? `proved in ${last.certificate.passes}` : globalThis.whyFirst;
++  let gap, besideMs;
++  if (process.env.CHECK) {
++    const search = new KvUnifiedStrategy({ ...options, reuse: beside, hysteresisCertificate: false });
++    const began = performance.now();
++    const full = new Picker(search).run(inputs, { totalBudget: WALL, targetBudget: WALL * 0.875, slack: 0.125 });
++    besideMs = performance.now() - began;
++    if (inputs.chunks.some((c) => full.levelAt(c.sequence, c.id) !== result.levelAt(c.sequence, c.id))) differs.cut++;
++    if (JSON.stringify(full.produced) !== JSON.stringify(result.produced)) differs.requests++;
++    if (search.lastResult.selected.score !== s.score) differs.score++;
++    gap = s.score - search.lastResult.bestScoreUnder(0, 0);
++  }
++  const cut = new Uint8Array(chunks.length);
++  for (const chunk of inputs.chunks) cut[chunk.sequence] = result.levelAt(chunk.sequence, chunk.id);
++  digest.update(cut);
++  plans.update(cut); plans.update(JSON.stringify([s.renderedTokens, result.produced, result.finalTokens]));
++  tally.S += s.score; tally.loss += s.fidelityLoss; tally.tokens += s.renderedTokens; if (n > 0) tally.rewritten += s.cacheChurn / 1.9; tally.moved += result.moves > 0 ? 1 : 0; tally.asked += result.produced?.length ?? 0;
++  digest.update(JSON.stringify([s.renderedTokens, s.fidelityLoss, s.continuityLoss, s.cacheChurn, s.budgetPenalty, s.score, last.cacheFloor, last.continuityFloor,
++    last.certificate ?? null, result.produced, result.finalTokens, result.moves, strategy.lastDemandEvaluations, layout, [...leaves.values()].reduce((a, l) => a + l.lastChangedSeq, 0)]));
++  rows.push({ kind: n === 0 ? 'first' : last.certificate ? 'certified' : result.moves > 0 ? 'moved' : 'searched', joint: t.demandSolves, plan: s.renderedTokens, moves: result.moves, why, gap, bound: last.certificate?.maxImprovement ?? globalThis.whyBound,
++    ...(memory ? { memory } : {}), pick: t1 - t0, draft: t2 - t1, floor: t3 - t2, forest: t.forestMs, certificate: t.certificateMs, base: t.baseSolveMs, demand: t.demandMs });
++  if (process.env.CHECK || process.env.STEPS) {
++    const r = rows.at(-1), whole = (x) => (x === undefined || x === null ? '-' : Math.round(x));
++    console.error(`STEP ${process.env.NAME ?? process.argv[2]} ${n} ${r.kind} plan ${r.plan} least ${least} head+tail ${inputs.headTokens + inputs.tailTokens} moves ${r.moves} above best ${whole(gap)} bound ${whole(r.bound)} ms ${whole(r.pick)} (cert ${whole(r.certificate)}, base ${whole(r.base)}, demand ${whole(r.demand)}/${r.joint}) full ${whole(besideMs)} labels ${last.enumeration?.statesVisited}/${last.enumeration?.maxCandidatesAtState} ${r.why ?? '-'} differs ${differs.cut}/${differs.requests}/${differs.score}`);
++    (globalThis.pricedNotes ?? []).forEach((p, k) => console.error(`  PRICED ${k ? 'what-if' : 'live'} ${p.held ? 'holds' : p.took ? 'takes its own cut' : 'fails'} | S ${Math.round(p.S)} | gap plain ${Math.round(p.S - p.plain)}, priced ${Math.round(p.S - p.bound)} | best cut found ${Math.round(p.best ?? NaN)} | families ${p.families}, passes ${p.passes}, ${Math.round(p.ms)} ms`));
++    const w1 = (x) => (Number.isFinite(x) ? Math.round(x) : '-');
++    const best = last.certificate ? undefined : last.bestScoreUnder?.(0, 0);
++    (globalThis.probes ?? []).forEach((p, k) => console.error(`  PROOF ${k ? 'what-if' : 'live'} ${p.held ? 'held' : p.why} at ${p.at ?? '-'} passes ${p.passes ?? '-'} | S ${w1(p.S)} = F ${w1(p.F)} + B ${w1(p.B)} | L ${w1(p.L)} | S-L ${w1(p.S - p.L)} | its cut: F+B ${w1(p.U)}, best full ${w1(p.full)} = F ${w1(p.cutF)} + B ${w1(p.cutB)} + moved ${w1(p.cutK)} + rewritten ${w1(p.cutC)}, tokens ${w1(p.cutT)} | family ${p.family ?? '-'}`));
++    if (!last.certificate) console.error(`  SEARCH best ${w1(best)} chosen ${w1(s.score)} = F ${w1(s.fidelityLoss)} + B ${w1(s.budgetPenalty)} moved ${w1(s.continuityLoss)} rewritten ${w1(s.cacheChurn)} | memory ${JSON.stringify(t.subtree ?? null)} | asked ${result.produced?.length ?? '-'}`);
++    if (performance.now() > 60_000 * Number(process.env.MINUTES ?? 20)) break;
++  }
++  const units = layout.units.length;
++  presentation = { currentSeq, leaves };
++  cache = { immutablePrefixHash: 'prefix', layout, markers: [Math.ceil(units / 2), units].map((unitIndex) => ({
++    unitIndex, offset: layout.units[unitIndex]?.offset ?? layout.totalTokens })) };
++}
++console.log(JSON.stringify({ messages: chunks.length, summaries: summaries.size, digest: digest.digest('hex').slice(0, 16), plans: plans.digest('hex').slice(0, 16), tally, ...(process.env.CHECK ? { differs } : {}), rows }));
+diff --git a/src/adaptive/kv-unified-certificate.ts b/src/adaptive/kv-unified-certificate.ts
+index 04d23aa..c9b5cb2 100644
+--- a/src/adaptive/kv-unified-certificate.ts
++++ b/src/adaptive/kv-unified-certificate.ts
+@@ -389,6 +389,56 @@ function buildDag(
+   return { ownership: forest.ownership, leafObjects: leaves, nodes, roots, leafNode, summaryNode: fullNodes };
+ }
+ 
++/** One pass over the graph, children first: at a price of `slope` per token,
++ * the cheapest cover of every node goes into `costs`, its tokens into `tokens`.
++ * Returns the summed size of the terms, for the rounding allowance.
++ *
++ * Up to 32 of these are nearly all of a failing proof's work. As a loop inside
++ * the long function below they often ran in Bun's unoptimized code, about seven
++ * times slower, for several requests in a row. */
++function cheapestCovers(flat: FlatDag, nodeTokens: Float64Array, nodeFidelity: Float64Array, slope: number,
++  costs: Float64Array, tokens: Float64Array): number {
++  let magnitude = 1;
++  const { leafIndex: leafAt, selectedStart, selectedChildren, childStart, children, canExpand } = flat;
++  for (let i = 0; i < flat.length; i++) {
++    const ownTokens = nodeTokens[i];
++    const ownFidelity = nodeFidelity[i];
++    if (leafAt[i] >= 0) {
++      // A leaf node has no children and cannot expand: the same arithmetic
++      // as below with both child sums empty and `expanded` infinite.
++      if (Number.isFinite(ownTokens)) {
++        const selected = ownFidelity + slope * ownTokens;
++        costs[i] = selected;
++        tokens[i] = ownTokens;
++        magnitude += Math.abs(ownFidelity) + Math.abs(slope * ownTokens);
++      } else {
++        costs[i] = Infinity;
++        tokens[i] = 0;
++      }
++      continue;
++    }
++    let selected = Number.isFinite(ownTokens) ? ownFidelity + slope * ownTokens : Infinity;
++    let selectedTokens = ownTokens;
++    for (let k = selectedStart[i], end = selectedStart[i + 1]; k < end; k++) {
++      const child = selectedChildren[k];
++      selected += costs[child];
++      selectedTokens += tokens[child];
++    }
++    let expanded = canExpand[i] === 1 ? 0 : Infinity;
++    let expandedTokens = 0;
++    for (let k = childStart[i], end = childStart[i + 1]; k < end; k++) {
++      const child = children[k];
++      expanded += costs[child];
++      expandedTokens += tokens[child];
++    }
++    const select = selected < expanded;
++    costs[i] = select ? selected : expanded;
++    tokens[i] = select ? selectedTokens : expandedTokens;
++    if (Number.isFinite(selected)) magnitude += Math.abs(ownFidelity) + Math.abs(slope * ownTokens);
++  }
++  return magnitude;
++}
++
+ /** Try to prove that the existing hysteresis rule selects the carried cut.
+  *
+  * Convexity gives B(T) >= B(t) + B'(t)(T-t). A linear forest solve then gives
+@@ -658,7 +708,7 @@ export function certifyCarriedLayout(
+   let maxRoundoff = 0;
+   let left = 0;
+   let right = options.maxTokens;
+-  let tangentAt = renderedTokens;
++  let tangentAt = renderedTokens, stop = 0, tried = 0, gain = 0;
+   // A fixed number of bound-improvement passes is not a solve deadline:
+   // every early return is proved, and exhaustion falls through to Pareto.
+   for (let pass = 1; pass <= 32; pass++) {
+@@ -666,44 +716,7 @@ export function certifyCarriedLayout(
+       ? -2 * policy.budgetUnderLambda * (low - tangentAt) / underScale ** 2
+       : tangentAt > high
+         ? 2 * policy.budgetOverLambda * (tangentAt - high) / overScale ** 2 : 0;
+-    let magnitude = 1;
+-    const leafAt = flat.leafIndex;
+-    for (let i = 0; i < nodeCount; i++) {
+-      const ownTokens = nodeTokens[i];
+-      const ownFidelity = nodeFidelity[i];
+-      if (leafAt[i] >= 0) {
+-        // A leaf node has no children and cannot expand: the same arithmetic
+-        // as below with both child sums empty and `expanded` infinite.
+-        if (Number.isFinite(ownTokens)) {
+-          const selected = ownFidelity + slope * ownTokens;
+-          costs[i] = selected;
+-          tokens[i] = ownTokens;
+-          magnitude += Math.abs(ownFidelity) + Math.abs(slope * ownTokens);
+-        } else {
+-          costs[i] = Infinity;
+-          tokens[i] = 0;
+-        }
+-        continue;
+-      }
+-      let selected = Number.isFinite(ownTokens) ? ownFidelity + slope * ownTokens : Infinity;
+-      let selectedTokens = ownTokens;
+-      for (let k = flat.selectedStart[i], end = flat.selectedStart[i + 1]; k < end; k++) {
+-        const child = flat.selectedChildren[k];
+-        selected += costs[child];
+-        selectedTokens += tokens[child];
+-      }
+-      let expanded = flat.canExpand[i] === 1 ? 0 : Infinity;
+-      let expandedTokens = 0;
+-      for (let k = flat.childStart[i], end = flat.childStart[i + 1]; k < end; k++) {
+-        const child = flat.children[k];
+-        expanded += costs[child];
+-        expandedTokens += tokens[child];
+-      }
+-      const select = selected < expanded;
+-      costs[i] = select ? selected : expanded;
+-      tokens[i] = select ? selectedTokens : expandedTokens;
+-      if (Number.isFinite(selected)) magnitude += Math.abs(ownFidelity) + Math.abs(slope * ownTokens);
+-    }
++    const magnitude = cheapestCovers(flat, nodeTokens, nodeFidelity, slope, costs, tokens);
+     const fixed = inputs.headTokens + inputs.tailTokens;
+     let linearCost = slope * fixed;
+     let linearTokens = fixed;
+@@ -719,7 +732,12 @@ export function certifyCarriedLayout(
+     maxRoundoff = Math.max(maxRoundoff, roundoff);
+     const bound = linearCost + intercept - roundoff;
+     if (Number.isFinite(bound)) bestBound = Math.max(bestBound, bound);
++    tried = pass;
++    const found = linearCost - slope * linearTokens + budgetPenalty(linearTokens, options.maxTokens, policy);
++    gain = Math.max(gain, scored.selected.score - (found + 2 * roundoff + rewriteFloor));
++    if (!stop && gain > epsilon) stop = pass;
+     if (scored.selected.score - (bestBound + rewriteFloor) <= epsilon) {
++      process.stderr.write(`COUNT held after ${pass} stop ${stop}\n`);
+       return {
+         ...scored,
+         enumeration: { ...scored.enumeration, statesVisited: pass * nodes.length },
+@@ -739,5 +757,6 @@ export function certifyCarriedLayout(
+     if (next === tangentAt) break;
+     tangentAt = next;
+   }
++  process.stderr.write(`COUNT failed after ${tried} stop ${stop} gain ${(gain / epsilon).toFixed(2)}\n`);
+   return null;
+ }
+diff --git a/src/adaptive/kv-unified-pareto.ts b/src/adaptive/kv-unified-pareto.ts
+index 6d75bb3..1fbdce0 100644
+--- a/src/adaptive/kv-unified-pareto.ts
++++ b/src/adaptive/kv-unified-pareto.ts
+@@ -173,7 +173,7 @@ export class ParetoKvUnifiedPolicySolver {
+         const feasibility = this.forest.minimumTokens(options.maxTokens);
+         if (!feasibility.feasible) return { feasible: false, feasibility };
+         const buffered = gapBearingOwnership || internalHoles;
+-        const bound = (error: ApproximationEnvelope) => this.approximationBound(options, normalizePolicy(options.policy), error);
++        const bound = (error: ApproximationEnvelope) => this.approximationBound(options, normalizePolicy(options.policy), error, built?.previous);
+         if (options.engine !== 'dag') {
+           const subtree = new SubtreeMemoSolver(this.inputs, this.forest, options, buffered, bound, feasibility, evaluator());
+           try {
+@@ -679,6 +679,8 @@ export class ParetoKvUnifiedPolicySolver {
+     options: ExactPolicySolveOptions,
+     policy: KvUnifiedWelfarePolicy,
+     approximation: ApproximationEnvelope,
++    /** The accepted entries by leaf position, where an evaluator has read them already. */
++    previous?: TerminalPolicyEvaluator['previous'],
+   ): number {
+     const tokenError = approximation.token;
+     const continuityError = approximation.continuity;
+@@ -699,17 +701,13 @@ export class ParetoKvUnifiedPolicySolver {
+     const cacheSlope = policy.rewriteLambda > 0
+       ? policy.rewriteLambda / policy.cacheScale
+       : (2 * policy.cacheLambda * maxCache) / (policy.cacheScale ** 2);
+-    const maxContinuity = this.leaves.reduce(
+-      (total, leaf) => {
+-        const previousLevel = options.presentation?.leaves.get(leaf.id)?.level ?? 0;
+-        const maxDistance = Math.max(
+-          1,
+-          ...leaf.availableLevels.map((level) => Math.abs(level - previousLevel)),
+-        );
+-        return total + leaf.rawTokens * maxDistance;
+-      },
+-      0,
+-    );
++    let maxContinuity = 0;
++    this.leaves.forEach((leaf, i) => {
++      const previousLevel = (previous ? previous[i] : options.presentation?.leaves.get(leaf.id))?.level ?? 0;
++      let maxDistance = 1;
++      for (const level of leaf.availableLevels) maxDistance = Math.max(maxDistance, Math.abs(level - previousLevel));
++      maxContinuity += leaf.rawTokens * maxDistance;
++    });
+     const continuitySlope =
+       (2 * policy.continuityLambda * maxContinuity) / (policy.continuityScale ** 2);
+     const rho =
+diff --git a/src/adaptive/kv-unified-selective.ts b/src/adaptive/kv-unified-selective.ts
+index f8646c6..a171bf1 100644
+--- a/src/adaptive/kv-unified-selective.ts
++++ b/src/adaptive/kv-unified-selective.ts
+@@ -98,13 +98,16 @@ export function scoreBoundedCandidates(source: readonly BoundedPolicyCandidate[]
+   const score = (index: number): ExactPolicyCandidate => {
+     if (scored[index]) return scored[index]!;
+     const c = refine(index);
+-    return scored[index] = {
++    const result: ExactPolicyCandidate = {
+       get frontier() { return c.frontier; }, get layout() { return c.layout; },
+       renderedTokens: c.renderedTokens, fidelityLoss: c.fidelityLoss, continuityLoss: c.continuityLoss,
+       cacheChurn: c.cacheChurn, budgetPenalty: c.budgetPenalty,
+       cacheExcess: Math.max(0, c.cacheChurn - cacheFloor), continuityExcess: Math.max(0, c.continuityLoss - continuityFloor),
+       score: policyScore(c.fidelityLoss, c.budgetPenalty, c.cacheChurn, c.continuityLoss, cacheFloor, continuityFloor, policy, multiplier),
+     };
++    // By position too, as the exact solver's candidates are: whoever takes the cut then needs no map by id.
++    Object.defineProperty(result, 'levels', { get: () => c.levels, enumerable: false });
++    return scored[index] = result;
+   };
+   let best: ExactPolicyCandidate | undefined;
+   let carried: ExactPolicyCandidate | undefined;
+diff --git a/src/adaptive/kv-unified-subtree.ts b/src/adaptive/kv-unified-subtree.ts
+index e520d6d..e73219d 100644
+--- a/src/adaptive/kv-unified-subtree.ts
++++ b/src/adaptive/kv-unified-subtree.ts
+@@ -8,7 +8,7 @@ import {
+   type CanonicalSummary,
+   type MinimumTokenResult,
+ } from './kv-unified.js';
+-import type { FrontierTraceSource, TerminalPolicyEvaluator } from './kv-unified-terminal.js';
++import type { CarriedSums, FrontierTraceSource, TerminalPolicyEvaluator } from './kv-unified-terminal.js';
+ import { scoreBoundedCandidates } from './kv-unified-selective.js';
+ import {
+   ExactKvUnifiedPolicySolver,
+@@ -73,7 +73,7 @@ type TraceNode =
+   | { readonly parent: TraceNode | null; readonly ids: readonly ChunkId[]; readonly level: number }
+   | { readonly parent: TraceNode | null; readonly delta: TraceNode | null };
+ 
+-interface Label {
++export interface Label {
+   readonly tokens: number;
+   readonly extension: number;
+   readonly continuity: number;
+@@ -90,7 +90,7 @@ interface Label {
+  * provider marker the subtree's units reached while the prefix was intact
+  * (absolute offsets, as the receipt records them); `units` the receipt units
+  * it matched. Both are meaningful only for an intact entry. */
+-interface Delta {
++export interface Delta {
+   readonly tokens: number;
+   readonly extension: number;
+   readonly continuity: number;
+@@ -231,6 +231,9 @@ export class SubtreeMemoSolver {
+   lastStats: SubtreeSolveStats = { summariesSolved: 0, summariesReused: 0, peakTemporaryLabels: 0 };
+   /** The most labels held at once while composing, before a prune. */
+   private temporaries = 0;
++  private readonly pruning: Pruning;
++  /** Pools no composition is using: compositions nest. */
++  private readonly pools: LabelPool[] = [];
+ 
+   /** The counters as they stand, for a solve that ended early. */
+   get stats(): SubtreeSolveStats {
+@@ -352,6 +355,10 @@ export class SubtreeMemoSolver {
+     this.kBucket = Math.max(0, options.continuityBucketSize ?? 0);
+     this.fBucket = Math.max(0, options.fidelityBucketSize ?? 0);
+     this.ceiling = options.labelCeiling ?? 1_000_000;
++    this.pruning = {
++      maxTokens: options.maxTokens, tBucket: this.tBucket, kBucket: this.kBucket, fBucket: this.fBucket, cacheRelevant: this.cacheRelevant,
++      signature: (label) => frontierSignature(reconstructFrontier(label.trace), this.leafIds),
++    };
+     this.tail = tailUnits(inputs).map((unit) => ({
+       kind: unit.kind, key: unit.key, tokens: unit.tokens,
+       extension: unit.kind === 'raw' && presentation !== undefined && !presentation.leaves.has(unit.key),
+@@ -399,21 +406,25 @@ export class SubtreeMemoSolver {
+         if (!leaf.externallyAccounted) run.push(leaf.index);
+         r++;
+       }
+-      if (run.length > 0) labels = this.prune(labels.map((label) => this.rawRun(label, run, true)), options.maxTokens);
++      if (run.length > 0) labels = this.prune(labels.map((label) => this.rawRun(label, run, true)));
+     }
+     options.onProgress?.({ phase: 'propagated', elapsedMs: performance.now() - this.started, states: this.states, labels: labels.length });
+ 
+     const { evaluator } = this;
+-    const terminal: { trace: FrontierTraceSource; tokens: number }[] = [];
++    // No label holds what the leaves outside the middle lose: it is the same for every cut.
++    let outside = 0;
++    for (let i = 0; i < this.leaves.length; i++) if (this.external[i]) outside += this.continuity(i, 0);
++    const terminal: { trace: FrontierTraceSource; tokens: number; carried?: CarriedSums }[] = [];
+     for (const label of labels) {
+-      const finished = this.emitTail(label);
+-      if (finished.tokens <= options.maxTokens) terminal.push({ trace: traceSource(finished.trace), tokens: finished.tokens });
++      const { trace, tokens, extension, fidelity, continuity, cache } = this.emitTail(label);
++      if (tokens <= options.maxTokens) terminal.push({ trace: traceSource(trace), tokens,
++        carried: { extension, fidelity, continuity: continuity + outside, matchedUnits: cache.matchedUnits } });
+     }
+     const feasibility = this.knownFeasibility;
+     const roundoff = 32 * Number.EPSILON * this.leaves.length * Math.max(1, options.maxTokens);
+     if (!terminal.some((candidate) => {
+       if (Math.abs(candidate.tokens - feasibility.floorTokens) > roundoff) return false;
+-      return sameFrontier(evaluator.candidate(candidate.trace, candidate.tokens).frontier, feasibility.frontier);
++      return evaluator.hasLevels(candidate.trace, feasibility.levels);
+     })) {
+       const byLevel = new Map<number, ChunkId[]>();
+       for (const [id, level] of feasibility.frontier) {
+@@ -433,7 +444,7 @@ export class SubtreeMemoSolver {
+       ? new ExactKvUnifiedPolicySolver(this.inputs, forest).scorePreparedCandidates(
+           terminal.map((candidate) => evaluator.candidate(candidate.trace, candidate.tokens)), options, stats, this.cacheRelevant)
+       : scoreBoundedCandidates(
+-          terminal.map((candidate) => evaluator.estimate(candidate.trace, candidate.tokens)), options, stats, this.cacheRelevant, evaluator.orderedLeafIds);
++          terminal.map((candidate) => evaluator.estimate(candidate.trace, candidate.tokens, candidate.carried)), options, stats, this.cacheRelevant, evaluator.orderedLeafIds);
+     this.lastStats = this.stats;
+     this.dropDeparted();
+     if (this.diag) {
+@@ -487,17 +498,17 @@ export class SubtreeMemoSolver {
+    * is any label under a restriction. */
+   private combine(incoming: readonly Label[], summary: CanonicalSummary, active: ReadonlySet<number> | undefined, flushLimit: number): Label[] {
+     this.expanded += incoming.length;
+-    let out: Label[] = [];
++    const pool = this.pools.pop() ?? new LabelPool(this.pruning);
+     let broken: readonly Delta[] | null = null;
+     for (const label of incoming) {
+       if (active) {
+-        for (const next of this.processSummary(label, summary, active, flushLimit)) out.push(next);
++        for (const next of this.processSummary(label, summary, active, flushLimit)) pool.add(next);
+       } else if (label.cache.intact) {
+-        if (this.buffered) for (const next of this.processSummary(label, summary, undefined, flushLimit)) out.push(next);
+-        else for (const delta of this.deltasIntact(summary, label.cache.matchedUnits)) out.push(compose(label, delta));
++        if (this.buffered) for (const next of this.processSummary(label, summary, undefined, flushLimit)) pool.add(next);
++        else for (const delta of this.deltasIntact(summary, label.cache.matchedUnits)) pool.add(compose(label, delta));
+       } else {
+         broken ??= this.deltasBroken(summary);
+-        for (const delta of broken) out.push(compose(label, delta));
++        pool.addAll(label, broken);
+       }
+       // The product of the incoming labels and the deltas is pruned as it
+       // grows, not once at the end: two sets of ten thousand would otherwise
+@@ -505,15 +516,24 @@ export class SubtreeMemoSolver {
+       // Pruning a part and going on gives the same set (a dominated label
+       // stays dominated; a covered one stays covered by its representative),
+       // and holds the temporaries to the ceiling plus one label's expansion.
+-      if (out.length > this.ceiling) {
+-        if (this.diag) this.diagPairs += out.length;
+-        this.temporaries = Math.max(this.temporaries, out.length);
+-        out = this.prune(out, this.options.maxTokens);
+-      }
++      if (pool.pushed > this.ceiling) this.prunePool(pool);
+     }
+-    if (this.diag) this.diagPairs += out.length;
+-    this.temporaries = Math.max(this.temporaries, out.length);
+-    return this.prune(out, this.options.maxTokens);
++    this.prunePool(pool);
++    const kept = pool.take();
++    this.pools.push(pool);
++    return kept;
++  }
++
++  /** `prune`, for the labels of a composition where they are. */
++  private prunePool(pool: LabelPool): void {
++    if (this.diag) this.diagPairs += pool.pushed;
++    this.temporaries = Math.max(this.temporaries, pool.pushed);
++    const before = pool.stored;
++    if (pool.prune()) {
++      this.states++;
++      this.dominated += before - pool.stored;
++      this.count(pool.stored);
++    } else for (const label of this.prune(pool.take())) pool.add(label);
+   }
+ 
+   private span(summary: CanonicalSummary): [number, number] {
+@@ -715,7 +735,7 @@ export class SubtreeMemoSolver {
+       if (holes.length > 0) selected = this.processChildren(selected, summary, new Set(holes), flushLimit);
+     }
+     const expanded = this.processChildren([start], summary, active, flushLimit);
+-    return this.prune([...selected, ...expanded], this.options.maxTokens);
++    return this.prune([...selected, ...expanded]);
+   }
+ 
+   private processChildren(incoming: Label[], summary: CanonicalSummary, active: ReadonlySet<number> | undefined, flushLimit: number): Label[] {
+@@ -746,7 +766,7 @@ export class SubtreeMemoSolver {
+         c++;
+       }
+       const rawAllowed = run.every((i) => this.leaves[i].allowedLevels.includes(0));
+-      expanded = rawAllowed ? this.prune(expanded.map((label) => this.rawRun(label, run, false)), this.options.maxTokens) : [];
++      expanded = rawAllowed ? this.prune(expanded.map((label) => this.rawRun(label, run, false))) : [];
+     }
+     return expanded;
+   }
+@@ -839,77 +859,280 @@ export class SubtreeMemoSolver {
+       for (const unit of this.tail) { tokens += unit.tokens; if (unit.extension) extension += unit.tokens; }
+       return { ...finished, tokens: finished.tokens + tokens, extension: finished.extension + extension };
+     }
+-    for (const unit of this.tail) finished = this.emit(finished, unit.kind, unit.key, unit.tokens, unit.extension, unit.sequence);
+-    return this.flush(finished, Number.POSITIVE_INFINITY);
++    // What is still buffered comes before the tail, and each tail unit before the next.
++    finished = this.flush(finished, Number.POSITIVE_INFINITY);
++    for (const unit of this.tail) {
++      finished = this.flush(this.emit(finished, unit.kind, unit.key, unit.tokens, unit.extension, unit.sequence), Number.POSITIVE_INFINITY);
++    }
++    return finished;
+   }
+ 
+   // ---- pruning (the DAG engines' grid, on labels measured from any origin) ----
+ 
+-  private keyFor(label: Label): string | number {
+-    const t = this.tBucket > 0 ? Math.ceil(label.tokens / this.tBucket) : label.tokens;
++  private prune(labels: readonly Label[]): Label[] {
++    this.states++;
++    const kept = pruneLabels(labels, this.pruning);
++    for (const label of labels) if (!(label.tokens > this.pruning.maxTokens)) this.dominated++;
++    this.dominated -= kept.length;
++    this.count(kept.length);
++    return kept;
++  }
++
++  private count(kept: number): void {
++    this.created += kept;
++    this.maximum = Math.max(this.maximum, kept);
++    this.peak = Math.max(this.peak, kept);
++    if (kept > this.ceiling) throw new SparseLabelCeilingError(this.ceiling, kept);
++    if (this.states % 1000 === 0) this.options.onProgress?.({
++      phase: 'propagate', elapsedMs: performance.now() - this.started, states: this.states, labels: kept,
++    });
++  }
++}
++
++/** What decides which labels stay: the wall, the grid, and the order of labels alike in every number. */
++export interface Pruning {
++  readonly maxTokens: number;
++  readonly tBucket: number;
++  readonly kBucket: number;
++  readonly fBucket: number;
++  readonly cacheRelevant: boolean;
++  readonly signature: (label: Label) => string;
++}
++
++/** What future cache cost depends on: labels that differ in it never stand in for each other. */
++function cacheKey(label: Label): string {
++  if (label.cache.intact) {
++    const pending = label.pending.length === 0 ? '' :
++      label.pending.map((emission) => `${emission.sequence}/${emission.kind}/${emission.key}`).join(',');
++    return `i:${label.cache.matchedUnits}:${label.cache.cachedTokens}:${pending}`;
++  }
++  // Once a prefix diverges, future cache cost depends on its last matched
++  // marker, not on how many unmarked units happened to match after it.
++  return `b:${label.cache.cachedUnits}:${label.cache.cachedTokens}`;
++}
++
++/** The labels within the wall that stay, one group of the grid after the
++ * other. For any grid; `LabelPool.prune` does the same faster for most. */
++export function pruneLabels(labels: readonly Label[], { maxTokens, tBucket, kBucket, fBucket, cacheRelevant, signature }: Pruning): Label[] {
++  const groups = new Map<string, Label | Label[]>();
++  for (const label of labels) {
++    if (label.tokens > maxTokens) continue;
++    const t = tBucket > 0 ? Math.ceil(label.tokens / tBucket) : label.tokens;
+     // An unbucketed dimension is a wildcard, as in the packed engine: the
+     // labels then meet in one group and exact dominance decides between
+     // them, instead of every distinct value keeping its own survivor.
+-    const k = this.kBucket > 0 ? Math.floor(label.continuity / this.kBucket) : 'c*';
+-    const f = this.fBucket > 0 ? Math.floor(label.fidelity / this.fBucket) : 'f*';
+-    if (!this.cacheRelevant) return `${t}:${k}:${f}`;
+-    if (label.cache.intact) {
+-      const pending = label.pending.length === 0 ? '' :
+-        label.pending.map((emission) => `${emission.sequence}/${emission.kind}/${emission.key}`).join(',');
+-      return `i:${label.cache.matchedUnits}:${label.cache.cachedTokens}:${pending}:${t}:${k}:${f}`;
+-    }
+-    // Once a prefix diverges, future cache cost depends on its last matched
+-    // marker, not on how many unmarked units happened to match after it.
+-    return `b:${label.cache.cachedUnits}:${label.cache.cachedTokens}:${t}:${k}:${f}`;
++    const k = kBucket > 0 ? Math.floor(label.continuity / kBucket) : 'c*';
++    const f = fBucket > 0 ? Math.floor(label.fidelity / fBucket) : 'f*';
++    const key = `${cacheRelevant ? cacheKey(label) : ''}:${t}:${k}:${f}`;
++    const current = groups.get(key);
++    if (Array.isArray(current)) current.push(label);
++    else if (current) groups.set(key, [current, label]);
++    else groups.set(key, label);
++  }
++  const signatures = new Map<Label, string>();
++  const signatureOf = (label: Label): string => {
++    let value = signatures.get(label);
++    if (value === undefined) signatures.set(label, value = signature(label));
++    return value;
++  };
++  const order = (a: Label, b: Label): number =>
++    a.fidelity - b.fidelity ||
++    a.continuity - b.continuity ||
++    a.tokens - b.tokens ||
++    (cacheRelevant ? b.extension - a.extension : 0) ||
++    signatureOf(a).localeCompare(signatureOf(b));
++  const result: Label[] = [];
++  for (const pool of groups.values()) {
++    if (!Array.isArray(pool)) { result.push(pool); continue; }
++    const representatives = kBucket > 0 && fBucket > 0
++      ? bucketRepresentatives(pool, cacheRelevant, order)
++      : pool.filter((candidate, index) => !pool.some(
++          (other, otherIndex) => otherIndex !== index && dominates(other, candidate, cacheRelevant),
++        ));
++    for (const label of coverApproximationPool(pool, representatives, cacheRelevant)) result.push(label);
++  }
++  return result;
++}
++
++/** A label's or a delta's numbers in a row: tokens, continuity, fidelity,
++ * extension, and the approximation of each in the same order. */
++const T = 0, K = 1, F = 2, X = 3, APPROXIMATION = 4, ROW = 8;
++
++function writeRow(rows: Float64Array, at: number, { tokens, continuity, fidelity, extension, approximation: a }: Label | Delta): void {
++  rows[at + T] = tokens; rows[at + K] = continuity; rows[at + F] = fidelity; rows[at + X] = extension;
++  rows[at + APPROXIMATION + T] = a.token; rows[at + APPROXIMATION + K] = a.continuity;
++  rows[at + APPROXIMATION + F] = a.fidelity; rows[at + APPROXIMATION + X] = a.cache;
++}
++
++/** The most cells a pool's grid may have; beyond it labels are pruned one by one. */
++const MAX_CELLS = 1 << 22;
++/** Grid cell to group number + 1; 0 everywhere between two uses. */
++let cells = new Int32Array(1 << 12);
++
++/** The labels of a composition while they are many: rows of numbers, each
++ * with the label and the delta it is composed of. Nearly all of them are
++ * pruned, and only what is left in the end becomes objects. `prune` keeps
++ * what `pruneLabels` keeps of the same labels, in the same order and with the
++ * same envelopes. */
++export class LabelPool {
++  /** Labels taken in or kept since the last pruning, and those of them within the wall. */
++  pushed = 0;
++  stored = 0;
++  private rows = new Float64Array(ROW << 10);
++  /** Per row: its label in `labels`, and its delta in `deltas` or -1. */
++  private source = new Int32Array(1 << 10);
++  private delta = new Int32Array(1 << 10);
++  private readonly labels: Label[] = [];
++  /** Per label: the number of its cache key in `classes`. */
++  private readonly classOf: number[] = [];
++  private readonly classes = new Map<string, number>();
++  /** A composition has one delta set; its numbers are in `deltaRows`. */
++  private deltas: readonly Delta[] = [];
++  private deltaRows = new Float64Array(0);
++
++  constructor(private readonly by: Pruning) {}
++
++  add(label: Label): void {
++    this.pushed++;
++    if (label.tokens > this.by.maxTokens) return;
++    this.reserve(1);
++    writeRow(this.rows, ROW * this.stored, label);
++    this.delta[this.stored] = -1;
++    this.source[this.stored++] = this.enter(label);
+   }
+ 
+-  private prune(labels: readonly Label[], maxTokens: number): Label[] {
+-    this.states++;
+-    const groups = new Map<string | number, Label | Label[]>();
+-    for (const label of labels) {
+-      if (label.tokens > maxTokens) continue;
+-      const key = this.keyFor(label);
+-      const current = groups.get(key);
+-      if (Array.isArray(current)) current.push(label);
+-      else if (current) groups.set(key, [current, label]);
+-      else groups.set(key, label);
++  /** `label` composed with each of `deltas`; its prefix is broken, so they leave its cache state alone. */
++  addAll(label: Label, deltas: readonly Delta[]): void {
++    if (deltas !== this.deltas) {
++      this.deltas = deltas;
++      this.deltaRows = new Float64Array(ROW * deltas.length);
++      deltas.forEach((delta, d) => writeRow(this.deltaRows, ROW * d, delta));
+     }
+-    const result: Label[] = [];
+-    const signatures = new Map<Label, string>();
+-    const signature = (label: Label): string => {
+-      let value = signatures.get(label);
+-      if (value === undefined) {
+-        value = frontierSignature(reconstructFrontier(label.trace), this.leafIds);
+-        signatures.set(label, value);
+-      }
++    const at = this.enter(label), own = new Float64Array(ROW), { maxTokens } = this.by;
++    writeRow(own, 0, label);
++    this.pushed += deltas.length;
++    this.reserve(deltas.length);
++    const { rows, source, delta, deltaRows: from } = this;
++    for (let d = 0; d < deltas.length; d++) {
++      const f = ROW * d;
++      if (own[T] + from[f + T] > maxTokens) continue;
++      const r = ROW * this.stored;
++      for (let j = 0; j < ROW; j++) rows[r + j] = own[j] + from[f + j];
++      source[this.stored] = at; delta[this.stored++] = d;
++    }
++  }
++
++  /** The labels as objects; the pool is empty again. */
++  take(): Label[] {
++    const { rows } = this, all: Label[] = [];
++    for (let i = 0; i < this.stored; i++) {
++      const a = ROW * i + APPROXIMATION;
++      all.push({ ...this.label(i), approximation: { token: rows[a + T], continuity: rows[a + K], fidelity: rows[a + F], cache: rows[a + X] } });
++    }
++    this.pushed = this.stored = this.labels.length = this.classOf.length = 0;
++    this.classes.clear();
++    return all;
++  }
++
++  private label(i: number): Label {
++    const label = this.labels[this.source[i]];
++    return this.delta[i] < 0 ? label : compose(label, this.deltas[this.delta[i]]);
++  }
++
++  private enter(label: Label): number {
++    const key = this.by.cacheRelevant ? cacheKey(label) : '';
++    let number = this.classes.get(key);
++    if (number === undefined) this.classes.set(key, number = this.classes.size);
++    this.classOf.push(number);
++    return this.labels.push(label) - 1;
++  }
++
++  private reserve(more: number): void {
++    const size = this.source.length;
++    if (this.stored + more <= size) return;
++    const next = Math.max(this.stored + more, 2 * size), { rows, source, delta } = this;
++    (this.rows = new Float64Array(ROW * next)).set(rows);
++    (this.source = new Int32Array(next)).set(source);
++    (this.delta = new Int32Array(next)).set(delta);
++  }
++
++  /** False, and nothing done, where the grid doesn't fit a table: none in some dimension, or too fine. */
++  prune(): boolean {
++    const { rows, source, delta, stored, classOf, by: { maxTokens, tBucket, kBucket, fBucket, cacheRelevant, signature } } = this;
++    if (!(tBucket > 0 && kBucket > 0 && fBucket > 0)) return false;
++    const end = ROW * stored;
++    let least = 0, k = 0, f = 0;
++    for (let r = 0; r < end; r += ROW) {
++      least = Math.min(least, rows[r + T], rows[r + K], rows[r + F]);
++      k = Math.max(k, rows[r + K]); f = Math.max(f, rows[r + F]);
++    }
++    const tCells = Math.ceil(maxTokens / tBucket) + 1, kCells = Math.floor(k / kBucket) + 1, fCells = Math.floor(f / fBucket) + 1;
++    const needed = this.classes.size * tCells * kCells * fCells;
++    if (least < 0 || !(needed <= MAX_CELLS)) return false;
++    if (cells.length < needed) cells = new Int32Array(needed);
++
++    const signatures = new Map<number, string>();
++    const signatureOf = (r: number): string => {
++      let value = signatures.get(r);
++      if (value === undefined) signatures.set(r, value = signature(this.label(r / ROW)));
+       return value;
+     };
+-    const cacheRelevant = this.cacheRelevant;
+-    const order = (a: Label, b: Label): number =>
+-      a.fidelity - b.fidelity ||
+-      a.continuity - b.continuity ||
+-      a.tokens - b.tokens ||
+-      (cacheRelevant ? b.extension - a.extension : 0) ||
+-      signature(a).localeCompare(signature(b));
+-    for (const pool of groups.values()) {
+-      if (!Array.isArray(pool)) { result.push(pool); continue; }
+-      const representatives = this.kBucket > 0 && this.fBucket > 0
+-        ? bucketRepresentatives(pool, cacheRelevant, order)
+-        : pool.filter((candidate, index) => !pool.some(
+-            (other, otherIndex) => otherIndex !== index && dominates(other, candidate, cacheRelevant),
+-          ));
+-      const covered = coverApproximationPool(pool, representatives, cacheRelevant);
+-      this.dominated += pool.length - covered.length;
+-      for (const label of covered) result.push(label);
++    // Labels are named by where their row starts from here on.
++    const order = (a: number, b: number): number =>
++      rows[a + F] - rows[b + F] || rows[a + K] - rows[b + K] || rows[a + T] - rows[b + T] ||
++      (cacheRelevant ? rows[b + X] - rows[a + X] : 0) || (a === b ? 0 : signatureOf(a).localeCompare(signatureOf(b)));
++    const group = new Int32Array(stored), cellOf: number[] = [];
++    for (let i = 0, r = 0; i < stored; i++, r += ROW) {
++      const cell = ((classOf[source[i]] * tCells + Math.ceil(rows[r + T] / tBucket)) * kCells + Math.floor(rows[r + K] / kBucket)) * fCells + Math.floor(rows[r + F] / fBucket);
++      if (cells[cell] === 0) cells[cell] = cellOf.push(cell);
++      group[i] = cells[cell] - 1;
+     }
+-    this.created += result.length;
+-    this.maximum = Math.max(this.maximum, result.length);
+-    this.peak = Math.max(this.peak, result.length);
+-    if (result.length > this.ceiling) throw new SparseLabelCeilingError(this.ceiling, result.length);
+-    if (this.states % 1000 === 0) this.options.onProgress?.({
+-      phase: 'propagate', elapsedMs: performance.now() - this.started, states: this.states, labels: result.length,
+-    });
+-    return result;
++    // Every search shares the table, so it is cleared before anything below can throw.
++    for (const cell of cellOf) cells[cell] = 0;
++    // Per group, the labels lowest in fidelity, continuity and tokens and
++    // highest in extension. Groups are numbered as they appear.
++    const best: number[] = [];
++    for (let i = 0, r = 0; i < stored; i++, r += ROW) {
++      const b = 4 * group[i];
++      if (b === best.length) { best.push(r, r, r, r); continue; }
++      if (order(r, best[b]) < 0) best[b] = r;
++      if ((rows[r + K] - rows[best[b + 1] + K] || order(r, best[b + 1])) < 0) best[b + 1] = r;
++      if ((rows[r + T] - rows[best[b + 2] + T] || order(r, best[b + 2])) < 0) best[b + 2] = r;
++      if (cacheRelevant && (rows[best[b + 3] + X] - rows[r + X] || order(r, best[b + 3])) < 0) best[b + 3] = r;
++    }
++
++    // What stays, each label once, and from where on in it a group's are.
++    const kept: number[] = [], first = new Int32Array(cellOf.length + 1);
++    for (let g = 0; g < cellOf.length; g++) {
++      for (let b = 4 * g; b < 4 * g + (cacheRelevant ? 4 : 3); b++) if (!kept.includes(best[b], first[g])) kept.push(best[b]);
++      first[g + 1] = kept.length;
++    }
++    const next = new Float64Array(ROW * kept.length);
++    for (let at = 0; at < kept.length; at++) for (let j = 0; j < ROW; j++) next[ROW * at + j] = rows[kept[at] + j];
++    // A label is covered by the nearest representative with no more tokens,
++    // whose envelope then has to reach it.
++    for (let i = 0, r = 0; i < stored; i++, r += ROW) {
++      let chosen = ROW * first[group[i]], chosenCost = Number.POSITIVE_INFINITY;
++      for (let c = chosen, last = ROW * first[group[i] + 1]; c < last; c += ROW) {
++        if (next[c + T] > rows[r + T]) continue;
++        const cost =
++          Math.abs(next[c + T] - rows[r + T]) +
++          Math.max(0, next[c + K] - rows[r + K]) +
++          Math.max(0, next[c + F] - rows[r + F]) +
++          (cacheRelevant ? Math.max(0, rows[r + X] - next[c + X]) : 0);
++        if (cost < chosenCost) { chosen = c; chosenCost = cost; }
++      }
++      const reach = chosen + APPROXIMATION, own = r + APPROXIMATION;
++      next[reach + T] = Math.max(next[reach + T], rows[own + T] + Math.abs(next[chosen + T] - rows[r + T]));
++      next[reach + K] = Math.max(next[reach + K], rows[own + K] + Math.max(0, next[chosen + K] - rows[r + K]));
++      next[reach + F] = Math.max(next[reach + F], rows[own + F] + Math.max(0, next[chosen + F] - rows[r + F]));
++      if (cacheRelevant) next[reach + X] = Math.max(next[reach + X], rows[own + X] + Math.max(0, rows[r + X] - next[chosen + X]));
++    }
++    rows.set(next);
++    source.set(Int32Array.from(kept, (r) => source[r / ROW]));
++    delta.set(Int32Array.from(kept, (r) => delta[r / ROW]));
++    this.pushed = this.stored = kept.length;
++    return true;
+   }
+ }
+ 
+@@ -972,7 +1195,7 @@ function toDelta(label: Label, intactEntry: boolean, entryUnits = 0): Delta {
+   };
+ }
+ 
+-function compose(label: Label, delta: Delta): Label {
++export function compose(label: Label, delta: Delta): Label {
+   let cache = label.cache;
+   if (label.cache.intact) {
+     cache = {
+@@ -1022,12 +1245,6 @@ function reconstructFrontier(trace: TraceNode | null): Map<ChunkId, number> {
+   return frontier;
+ }
+ 
+-function sameFrontier(a: ReadonlyMap<ChunkId, number>, b: ReadonlyMap<ChunkId, number>): boolean {
+-  if (a.size !== b.size) return false;
+-  for (const [id, level] of a) if (b.get(id) !== level) return false;
+-  return true;
+-}
+-
+ function dominates(a: Label, b: Label, cacheRelevant: boolean): boolean {
+   if (cacheRelevant && a.extension < b.extension) return false;
+   return (
+diff --git a/src/adaptive/kv-unified-terminal.ts b/src/adaptive/kv-unified-terminal.ts
+index dc24e8c..598160d 100644
+--- a/src/adaptive/kv-unified-terminal.ts
++++ b/src/adaptive/kv-unified-terminal.ts
+@@ -61,6 +61,15 @@ interface CompiledAction {
+   readonly emissions: Uint32Array;
+ }
+ 
++/** What a search has summed up for a complete cut while composing it. */
++export interface CarriedSums {
++  readonly extension: number;
++  readonly fidelity: number;
++  readonly continuity: number;
++  /** Leading units of the cut that are the accepted layout's. */
++  readonly matchedUnits: number;
++}
++
+ export function visitFrontierTrace(trace: FrontierTraceReference,
+   visit: (ids: readonly ChunkId[], level: number) => void): void {
+   if (trace && 'forEachAssignment' in trace) trace.forEachAssignment(visit);
+@@ -101,6 +110,7 @@ export class TerminalPolicyEvaluator {
+   private readonly emissionAtLeaf: Uint32Array;
+   private readonly previousUnits: Uint32Array;
+   private readonly markerUnits: ReadonlySet<number>;
++  private cachedTokens: Float64Array | null | undefined;
+   private readonly headCode: number;
+   private readonly tailCode: number;
+   private readonly tailCodes: readonly number[];
+@@ -322,10 +332,27 @@ export class TerminalPolicyEvaluator {
+   /** Sum compiled action terms instead of scanning every leaf for every cut.
+    * Cache is exact: deduplicate emitted units, sort their first assigned leaf
+    * indices, and perform the same chronological offset/extension arithmetic.
+-   * No cache-prefix estimate from propagation is trusted here. */
+-  estimate(trace: FrontierTraceReference, renderedTokens: number): BoundedPolicyCandidate {
++   *
++   * `carried` makes the walk unnecessary: the losses are the same terms added
++   * in another order, which the intervals allow for, and whole token counts
++   * add up to the same in any order. Of the cache only the number of matched
++   * units is taken over; its tokens are today's, not the receipt's. A cut
++   * without continuity loss is walked all the same, to tell whether it is the
++   * accepted one. */
++  estimate(trace: FrontierTraceReference, renderedTokens: number, carried?: CarriedSums): BoundedPolicyCandidate {
+     let exact: UnscoredCandidate | undefined;
+     const refine = () => exact ??= this.candidate(trace, renderedTokens);
++    const cached = carried && carried.continuity > 0 ? this.cachedAfter() : null;
++    if (carried && cached) {
++      return {
++        renderedTokens, budgetPenalty: budgetPenalty(renderedTokens, this.maxTokens, this.policy),
++        cacheChurn: this.cacheRelevant ? Math.max(0, renderedTokens - cached[carried.matchedUnits] - carried.extension) *
++          Math.max(0, this.policy.cacheWritePrice - this.policy.cacheReadPrice) : 0,
++        fidelity: nonnegativeSumInterval(carried.fidelity, this.ids.length),
++        continuity: nonnegativeSumInterval(carried.continuity, this.ids.length),
++        matchesPresentation: false, exact: refine,
++      };
++    }
+     let fidelity = 0, continuity = 0, matches = true, leaves = 0, unitCount = 0;
+     const generation = ++this.generation;
+     visitFrontierTrace(trace, (ids, level) => {
+@@ -385,6 +412,20 @@ export class TerminalPolicyEvaluator {
+     };
+   }
+ 
++  /** Tokens up to the last marker within the first k accepted units, at today's
++   * sizes, by k. Null where a token count is not whole. */
++  private cachedAfter(): Float64Array | null {
++    if (this.cachedTokens !== undefined) return this.cachedTokens;
++    if (!this.unitTokens.every(Number.isInteger)) return this.cachedTokens = null;
++    const cached = new Float64Array(this.previousUnits.length + 1);
++    let offset = 0;
++    for (let k = 1; k < cached.length; k++) {
++      offset += this.unitTokens[this.previousUnits[k - 1]];
++      cached[k] = this.markerUnits.has(k) ? offset : cached[k - 1];
++    }
++    return this.cachedTokens = cached;
++  }
++
+   private fill(trace: FrontierTraceReference | FrontierLevels): void {
+     if (trace && 'levels' in trace) {
+       if (trace.levels.length !== this.levels.length) {
+@@ -412,6 +453,14 @@ export class TerminalPolicyEvaluator {
+     });
+   }
+ 
++  /** Whether the cut puts every leaf, by position, at the level given for it. */
++  hasLevels(trace: FrontierTraceReference, levels: ArrayLike<number>): boolean {
++    this.fill(trace);
++    if (levels.length !== this.levels.length) return false;
++    for (let i = 0; i < levels.length; i++) if (this.levels[i] !== levels[i]) return false;
++    return true;
++  }
++
+   candidate(trace: FrontierTraceReference | FrontierLevels, renderedTokens: number): UnscoredCandidate {
+     this.evaluations++;
+     this.fill(trace);
+diff --git a/src/adaptive/kv-unified.ts b/src/adaptive/kv-unified.ts
+index 29a5e2f..c15a576 100644
+--- a/src/adaptive/kv-unified.ts
++++ b/src/adaptive/kv-unified.ts
+@@ -131,6 +131,8 @@ export type MinimumTokenResult =
+       readonly feasible: true;
+       readonly floorTokens: number;
+       readonly frontier: ReadonlyMap<ChunkId, number>;
++      /** The same cut by leaf position; -1 where the frontier has no entry. */
++      readonly levels: Int32Array;
+     }
+   | {
+       readonly feasible: false;
+@@ -1734,16 +1736,19 @@ export class CanonicalSummaryForest {
+       return leaf.externallyAccounted ? 0 : leaf.rawTokens;
+     };
+     const participantsOf = (summary: CanonicalSummary, activeIds: readonly ChunkId[]):
+-      { count: number; ids: () => ChunkId[] } => {
++      { count: number; ids: () => ChunkId[]; positions: () => Int32Array } => {
+       if (activeIds.length === summary.leafIds.length && summary.level < 31) {
+         const indices = this.leafIndicesOf(summary);
+         const bit = 1 << summary.level;
+         let count = 0;
+         for (let k = 0; k < indices.length; k++) if (allowed[indices[k]] & bit) count++;
+-        return { count, ids: () => summary.leafIds.filter((_, k) => (allowed[indices[k]] & bit) !== 0) };
++        return {
++          count, ids: () => summary.leafIds.filter((_, k) => (allowed[indices[k]] & bit) !== 0),
++          positions: () => count === indices.length ? indices : indices.filter((index) => (allowed[index] & bit) !== 0),
++        };
+       }
+       const ids = activeIds.filter((leafId) => this.leafOf(leafId)!.allowedLevels.includes(summary.level));
+-      return { count: ids.length, ids: () => ids };
++      return { count: ids.length, ids: () => ids, positions: () => Int32Array.from(ids, (leafId) => this.leafOf(leafId)!.index) };
+     };
+     const childrenCost = (summary: CanonicalSummary, activeIds: readonly ChunkId[]): number => {
+       let total = 0;
+@@ -1815,12 +1820,13 @@ export class CanonicalSummaryForest {
+       }
+       variableTokens += cost;
+     }
+-    const frontier = new Map<ChunkId, number>();
+-    const reconstructLeaf = (id: ChunkId): void => { frontier.set(id, 0); };
++    const levels = new Int32Array(leaves.length).fill(-1);
++    const reached: number[] = [];
++    const reach = (index: number, level: number): void => { levels[index] = level; reached.push(index); };
+     const reconstructChildren = (summary: CanonicalSummary, activeIds: readonly ChunkId[]): void => {
+       if (activeIds.length === summary.leafIds.length) {
+         for (const child of this.orderedChildren(summary)) {
+-          if (child.kind === 'leaf') reconstructLeaf(child.id);
++          if (child.kind === 'leaf') reach(child.index, 0);
+           else {
+             const childSummary = this.summaryMap.get(child.id)!;
+             if (childSummary.leafIds.length > 0) reconstructSummary(child.id, childSummary.leafIds);
+@@ -1831,7 +1837,7 @@ export class CanonicalSummaryForest {
+       const active = new Set(activeIds);
+       for (const child of this.orderedChildren(summary)) {
+         if (child.kind === 'leaf') {
+-          if (active.has(child.id)) reconstructLeaf(child.id);
++          if (active.has(child.id)) reach(child.index, 0);
+         } else {
+           const childSummary = this.summaryMap.get(child.id)!;
+           const childActive = childSummary.leafIds.filter((id) => active.has(id));
+@@ -1843,10 +1849,9 @@ export class CanonicalSummaryForest {
+       const summary = this.summaryMap.get(id)!;
+       if ((isFull(id, activeIds) ? selectedFull : selectedPartial).get(keyOf(id, activeIds))) {
+         const participants = participantsOf(summary, activeIds);
+-        const ids = participants.ids();
+-        for (const leafId of ids) frontier.set(leafId, summary.level);
++        for (const index of participants.positions()) reach(index, summary.level);
+         if (participants.count !== activeIds.length) {
+-          const participantSet = new Set(ids);
++          const participantSet = new Set(participants.ids());
+           reconstructChildren(summary, activeIds.filter((leafId) => !participantSet.has(leafId)));
+         }
+       } else {
+@@ -1854,19 +1859,22 @@ export class CanonicalSummaryForest {
+       }
+     };
+     for (const root of this.roots) {
+-      if (root.kind === 'leaf') reconstructLeaf(root.id);
++      if (root.kind === 'leaf') reach(this.leafOf(root.id)!.index, 0);
+       else reconstructSummary(root.id, this.summaryMap.get(root.id)!.leafIds);
+     }
++    // By id only where a caller asks for it, in the order the cut was read off.
++    let named: Map<ChunkId, number> | undefined;
++    const frontier = (): Map<ChunkId, number> => named ??= new Map(reached.map((index) => [leaves[index].id, levels[index]]));
+     const floorTokens = this.fixedTokens + variableTokens;
+     if (floorTokens > maxTokens) {
+       return {
+         feasible: false,
+         floorTokens,
+-        frontier,
++        frontier: frontier(),
+         certificate: this.certificate('over-budget', floorTokens, maxTokens),
+       };
+     }
+-    return { feasible: true, floorTokens, frontier };
++    return { feasible: true, floorTokens, levels, get frontier() { return frontier(); } };
+   }
+ 
+   private static constraintsFor(
+diff --git a/tally.py b/tally.py
+new file mode 100644
+index 0000000..0b4a622
+--- /dev/null
++++ b/tally.py
+@@ -0,0 +1,12 @@
++import collections, re, sys
++for f in sys.argv[1:]:
++    held, failed, gains = collections.Counter(), collections.Counter(), []
++    wrong = 0
++    for line in open(f, errors="replace"):
++        m = re.match(r"COUNT (held|failed) after (\d+) stop (\d+)(?: gain (\S+))?", line)
++        if not m: continue
++        after, stop = int(m[2]), int(m[3])
++        if m[1] == "held": held[after] += 1; wrong += stop > 0
++        else: failed[after, stop] += 1; gains.append(float(m[4]))
++    print(f"TALLY {f.split('/')[-1]} | held {sum(held.values())}, after passes {dict(held)}, of these stopped by mistake {wrong} | failed {sum(failed.values())}, (passes now, would stop after; 0 = never) {dict(failed)}"
++          + (f" | best gain in tolerances: {min(gains):.2f} to {max(gains):.2f}" if gains else ""))
