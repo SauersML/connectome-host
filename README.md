@@ -444,13 +444,23 @@ framework's separate schedule: one fresh call after 1 s; a second consecutive
 cut ends that cycle, regardless of `agent.retry` (including `maxRetries: 0`).
 Provider quota holds and other framework admission rules are unchanged.
 
-Send counts above are per policy cycle, not lifetime totals. Exhausted resident
-turns are re-armed independently by the framework's `exhaustedTurnRearmMs`, which
-this host sets to every 2 minutes for 20 minutes, every 10 until three hours, and
-every hour until twelve. Each is a single send, without the resends above, unless
-it first gets through a tool round. A wake for the agent meanwhile starts its turn
-at once and, if that fails too, uses up a step; a message said to it starts the
-count again. These re-arms apply under either policy.
+Send counts above are per policy cycle, not lifetime totals. A resident's turn
+whose cycle ends on a transient failure is sent again later, under either policy:
+after ten waits of 2 minutes, sixteen of 10 minutes and nine of an hour, 35 waits
+and twelve hours in all, each counted from the end of the try before it. The
+recipe's `agent.rearmMs` replaces that list, in ms, or turns it off:
+`"agent": { "rearmMs": [120000, 480000, 1920000] }`, `"agent": { "rearmMs": false }`.
+Each is a single send, without the resends above, unless a round of it ran or had
+its tool calls cut off. A wake for the agent meanwhile starts its turn at once
+and, if that fails too, uses up a step; a message said to it starts the count
+again.
+
+Transient is what Membrane marks as worth another try: server, network, timeout
+and rate-limit errors. Some of these never get better by waiting and are sent
+again all the same: a request larger than a per-minute token limit (a 429), a
+spent subscription window the host hasn't read yet or has no meter for, a wrong
+`baseUrl`, and a 5xx this request always gets. Errors that Membrane marks as
+final, such as 400, 401, 402, 403, 413 or a spent balance, are never sent again.
 
 ### Feature sets and tool names
 

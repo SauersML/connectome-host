@@ -42,8 +42,9 @@ function completeRetryConfig(given: MembraneConfig['retry']): RetryConfig {
 }
 
 /**
- * When a resident's turn that ended on a transient failure is sent again: every 2 minutes for 20 minutes, every 10 until
- * three hours, hourly until twelve. Not longer: a call that breaks off mid-answer is sent again too, and may be paid for.
+ * When a resident's turn that ended on a transient failure is sent again, unless the recipe's `agent.rearmMs` says: ten
+ * waits of 2 minutes, sixteen of 10 and nine of an hour, twelve hours in all. Not longer: a call that breaks off
+ * mid-answer is sent again too, and may be paid for.
  */
 export const TURN_REARM_MS: number[] = [...Array(10).fill(2 * 60_000), ...Array(16).fill(10 * 60_000), ...Array(9).fill(60 * 60_000)];
 

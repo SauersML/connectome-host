@@ -52,6 +52,22 @@ describe('recipe agent.retry', () => {
   });
 });
 
+describe('recipe agent.rearmMs', () => {
+  const read = (rearmMs?: unknown) => validateRecipe(recipe({ agent: { rearmMs } })).agent.rearmMs;
+
+  test('is optional, and takes false or a list of waits', () => {
+    expect(read()).toBeUndefined();
+    expect(read(false)).toBe(false);
+    expect(read([120_000, 480_000])).toEqual([120_000, 480_000]);
+  });
+
+  for (const wrong of [true, null, 120_000, [], [0], [-1], ['2m'], [Infinity]]) {
+    test(`refuses ${Array.isArray(wrong) ? `[${wrong}]` : wrong} at load time`, () => {
+      expect(() => read(wrong)).toThrow(/agent\.rearmMs/);
+    });
+  }
+});
+
 describe('recipe mcpServers.<id>.requestTimeoutMs', () => {
   const server = (extra: Record<string, unknown> = {}) => ({
     imagen: { command: 'node', args: ['server.mjs'], ...extra },
