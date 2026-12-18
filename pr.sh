@@ -1,13 +1,5 @@
 set -uo pipefail
 red=0
-if [ "$PART" = count ]; then
-  echo "==== after how many passes could a failing proof stop? counts only, no times"
-  git clone -q https://github.com/anima-research/context-manager counted && cd counted && git checkout -q 6fe34c3d2e126444f132f008fdaebb6a30ff3274 && git apply ../count.patch || exit 1
-  npm ci > npm.log 2>&1 || { grep error npm.log | head -30; exit 1; }
-  OUT=$PWD/out bash ../count.sh | tee count.txt
-  [ "$(grep -c '^TALLY' count.txt)" -ge 7 ] && ! grep 'ended with an error\|by mistake [1-9]' count.txt && echo "ALL OF IT GREEN" && exit 0
-  echo "SOMETHING ABOVE IS RED"; exit 1
-fi
 git clone -q https://github.com/anima-research/context-manager today || exit 1
 trees='rows both'
 for way in $trees; do cp -r today $way; git -C $way checkout -q 6fe34c3d2e126444f132f008fdaebb6a30ff3274; (cd $way && git apply ../$way.patch) || exit 1; done
