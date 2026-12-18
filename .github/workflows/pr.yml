@@ -1,16 +1,16 @@
-name: tmp walking finished plans less often, checked and timed
+name: tmp walking finished plans less often, the same numbers
 on:
   push: { branches: [tmp/tie-suite] }
 permissions: { contents: read }
 jobs:
   measure:
-    name: the same, and how long it takes
+    name: the same plans, and wrong on purpose
     runs-on: ubuntu-latest
-    timeout-minutes: 80
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '22.12.0' }
       - run: npm i -g bun@1.4.4
-      - run: bash all.sh
+      - run: bash pr.sh

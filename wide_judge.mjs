@@ -99,7 +99,9 @@ function* history(seed, count) {
     })) };
     // A text written anew under the same id: every cut loses continuity there, and no unit of the layout is another one.
     if (random() < 0.3) {
-      const { repHash } = presentation.leaves.get(list[below(list.length)].id);
+      // One in three times in the head or the tail, where no cut can answer for it.
+      const ends = heads + tails, end = ends > 0 && random() < 1 / 3 ? below(ends) : -1;
+      const { repHash } = presentation.leaves.get(list[end < 0 ? below(list.length) : end < heads ? end : list.length - 1 - (end - heads)].id);
       for (const [id, entry] of presentation.leaves) if (entry.repHash === repHash) presentation.leaves.set(id, { ...entry, repHash: 'an older text' });
     }
     const layout = renderLayout(inputs, new SummaryTree(inputs), frontier), units = layout.units.length;
