@@ -879,8 +879,9 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     const own = (name: string) => !subagents?.isSubagentAgent(name);
     if (app.framework.getAllAgents().some((a) => own(a.name) && a.state.status !== 'idle')) return true;
     const host = app.framework.getHostModeStatus();
+    // A failed turn that only waits to be sent again isn't turn work: that can take hours, and a stop drops it.
     return textsProcessing.size > 0 || host.activeTurnAgents.some(own) || host.parkedAdmissions > 0 ||
-      host.gatedRequests > 0 || app.framework.getQueueDepth() > 0;
+      host.gatedRequests > host.rearmWaits || app.framework.getQueueDepth() > 0;
   };
   const workBesideTurns = (): string[] => {
     const subagents = subagentModule()?.getConcurrencyStatus();

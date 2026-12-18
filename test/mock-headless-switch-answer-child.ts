@@ -3,15 +3,16 @@ import type { AppContext } from '../src/index.js';
 import { trackOperatorWork } from '../src/session-switch.js';
 
 const mode = process.env.ANSWER_MODE;
-if (!['quiet', 'credential', 'operator', 'subagents', 'switch-begun', 'refused-text', 'mid-turn'].includes(mode ?? '')) {
+if (!['quiet', 'credential', 'operator', 'subagents', 'switch-begun', 'refused-text', 'mid-turn', 'rearm-wait'].includes(mode ?? '')) {
   throw new Error('Unknown switch-answer fixture mode');
 }
 
 let quiesced: { quiesced: boolean; reason?: string } = { quiesced: false };
 const turning = mode === 'mid-turn';
+const rearmWaits = mode === 'rearm-wait' ? 1 : 0;
 const status = () => ({
   ...quiesced, drained: !turning, activeTurns: turning ? 1 : 0, activeTurnAgents: turning ? ['fixture'] : [], parkedAdmissions: 0,
-  gatedRequests: 0, backgroundScripts: 0, deferredWrites: 0,
+  gatedRequests: rearmWaits, rearmWaits, backgroundScripts: 0, deferredWrites: 0,
 });
 const subagents = {
   name: 'subagent',

@@ -27,6 +27,13 @@ test('a fleet child holding a text its framework refused says turn work is in fl
   expect(answer.data).toMatchObject({ drained: true, inFlight: ['turn work'] });
 }, 20_000);
 
+test('a fleet child whose failed turn only waits to be sent again answers the switch\'s quiesce drained, with no work in flight beside it', async () => {
+  const answer = await answerToQuiesce('rearm-wait');
+  expect(answer.ok).toBe(true);
+  expect(answer.data).toMatchObject({ drained: true });
+  expect((answer.data as Record<string, unknown>).inFlight).toBeUndefined();
+}, 20_000);
+
 test('a fleet child mid-turn answers the switch\'s quiesce undrained, naming the agent in its turn, and names no turn work beside it', async () => {
   const answer = await answerToQuiesce('mid-turn');
   expect(answer.ok).toBe(true);

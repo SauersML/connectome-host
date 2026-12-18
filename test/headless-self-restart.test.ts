@@ -7,10 +7,10 @@ import { SELF_RESTART_EXIT_CODE, SELF_RESTART_FILE } from '../src/self-restart.j
 
 type Mode = 'self-restart' | 'sigterm-first' | 'exit-when-idle' | 'held' | 'cancel-in-wait' | 'arm-after-idle' | 'arm-step-back' | 'late-arm-gap' | 'unseen-turn';
 
-async function runFixture(mode: Mode, hold?: string) {
+async function runFixture(mode: Mode, hold?: string, env: Record<string, string> = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-self-restart-')));
   const child = spawn(process.execPath, [join(import.meta.dir, 'mock-headless-self-restart-child.ts'), mode, ...(hold ? [hold] : [])], {
-    cwd: dir, env: { ...process.env, DATA_DIR: dir }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: dir, env: { ...process.env, ...env, DATA_DIR: dir }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
   try {
@@ -83,6 +83,16 @@ for (const [hold, what] of [
     expectSelfRestart(dir, result, output);
   }, 15_000);
 }
+
+test.concurrent('a failed turn that only waits to be sent again doesn\'t hold the restart back', async () => {
+  const { dir, result, output } = await runFixture('self-restart', undefined, { FIXTURE_REARM_WAIT: '1' });
+  expectSelfRestart(dir, result, output);
+}, 15_000);
+
+test.concurrent('a gated wake beside a failed turn that waits to be sent again still holds the restart back', async () => {
+  const { dir, result, output } = await runFixture('held', 'gated', { FIXTURE_REARM_WAIT: '1' });
+  expectSelfRestart(dir, result, output);
+}, 15_000);
 
 test.concurrent('under --exit-when-idle, a restart cancelled while it waits gives the exit back: the host exits 0', async () => {
   const { dir, result, output } = await runFixture('cancel-in-wait');

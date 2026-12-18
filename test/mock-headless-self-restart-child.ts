@@ -49,6 +49,8 @@ if (hold === 'command') {
   });
 }
 
+// FIXTURE_REARM_WAIT=1: a failed turn waits to be sent again all along, beside whatever else is held.
+const rearmWaits = process.env.FIXTURE_REARM_WAIT === '1' ? 1 : 0;
 const agent = { name: 'fixture', state: { status: 'idle' as string } };
 let listeners: Array<(event: unknown) => void> = [];
 let generation = 0;
@@ -259,7 +261,8 @@ const framework = (agents: Array<{ name: string; state: { status: string } }> = 
         activeTurns: holding('turn') || holding('subagent-streaming') ? 1 : 0,
         activeTurnAgents: holding('turn') ? ['fixture'] : holding('subagent-streaming') ? [scout.name] : [],
         parkedAdmissions: holding('parked') ? 1 : 0,
-        gatedRequests: holding('gated') ? 1 : 0,
+        gatedRequests: rearmWaits + (holding('gated') ? 1 : 0),
+        rearmWaits,
         backgroundScripts: holding('script') ? 1 : 0,
       };
     },
