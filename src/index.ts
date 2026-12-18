@@ -561,7 +561,7 @@ async function createFramework(
     storePath,
     membrane,
     ...frameworkErrorPolicy(recipe.agent.retry),
-    exhaustedTurnRearmMs: TURN_REARM_MS,
+    exhaustedTurnRearmMs: recipe.agent.rearmMs ?? TURN_REARM_MS,
 agents: [agentConfig],
     modules: moduleInstances,
     mcplServers,

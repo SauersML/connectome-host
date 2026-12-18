@@ -9,12 +9,13 @@ import { hostMembraneRetry } from '../src/membrane-retry.js';
 import { DEFAULT_RECIPE, validateRecipe } from '../src/recipe.js';
 
 type Retry = MembraneConfig['retry'];
-function capture(retry?: Retry) {
+function capture(retry?: Retry, rearmMs?: number[] | false) {
   const dir = mkdtempSync(join(tmpdir(), 'turn-retry-'));
   try {
     const recipe = structuredClone(DEFAULT_RECIPE);
     recipe.agent.provider = 'mock';
     recipe.agent.retry = retry;
+    recipe.agent.rearmMs = rearmMs;
     recipe.modules = {};
     recipe.mcpServers = {};
     const path = join(dir, 'recipe.json');
@@ -63,11 +64,16 @@ describe('recipe retry at the real AgentFramework.create call', () => {
   test('control: a silent recipe omits errorPolicy entirely', () => {
     expect(capture().hasErrorPolicy).toBe(false);
   });
-  test('an exhausted turn is sent again every 2 minutes for 20 minutes, every 10 until three hours, hourly until twelve', () => {
+  test('an exhausted turn is sent again after ten waits of 2 minutes, sixteen of 10 and nine of an hour, twelve hours in all', () => {
     const minutes = capture().exhaustedTurnRearmMs.map((ms: number) => ms / 60_000);
     expect(minutes).toEqual([...Array(10).fill(2), ...Array(16).fill(10), ...Array(9).fill(60)]);
     expect(minutes.reduce((sum: number, m: number) => sum + m)).toBe(12 * 60);
   });
+  for (const rearmMs of [false as const, [1_000, 60_000]]) {
+    test(`agent.rearmMs ${JSON.stringify(rearmMs)} reaches the framework as it is`, () => {
+      expect(capture(undefined, rearmMs).exhaustedTurnRearmMs).toEqual(rearmMs);
+    });
+  }
   for (const retry of [undefined, { maxRetries: 4 }, { overloaded: { maxRetries: 9, retryDelayMs: 123 } }]) {
     test(`control: Membrane-side settings unchanged for ${JSON.stringify(retry)}`, () => {
       const observed = capture(retry);

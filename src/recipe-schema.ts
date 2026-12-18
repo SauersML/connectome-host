@@ -621,6 +621,9 @@ const retry = z.strictObject({
   overloaded: z.strictObject(retryKeysShape, takes('an object')).optional(),
 }, takes('an object'));
 
+const REARM_WAITS = 'false or a list of one or more waits in ms, each above 0';
+const rearmMs = z.union([z.literal(false, takes(REARM_WAITS)), listOf(aboveZero(), REARM_WAITS).min(1, takes(REARM_WAITS))], takes(REARM_WAITS));
+
 const clock = z.strictObject({
   intervalMinutes: number('a positive whole number').optional(),
   intervalSeconds: number('a positive whole number').optional(),
@@ -829,6 +832,12 @@ const agentShape = {
    * (overloaded schedule off), with recipe overrides. See RetryConfigInput.
    */
   retry: retry.optional(),
+  /**
+   * When a resident's turn that ended on a transient failure is sent again: the
+   * wait in ms before each time, or false for never. Left out: TURN_REARM_MS,
+   * 35 waits, twelve hours in all.
+   */
+  rearmMs: rearmMs.optional(),
   /** Prefill scaffold user message appended after the conversation (e.g.
    * chapterx CLI-sim's "<cmd>cat untitled.txt</cmd>"). Prefill formatter only. */
   prefillUserMessage: text().optional(),
